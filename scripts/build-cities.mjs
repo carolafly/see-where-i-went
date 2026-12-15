@@ -8,6 +8,11 @@ import cities from 'all-the-cities';
 const MIN_POPULATION = 10_000;
 const keep = cities
   .filter((c) => (c.population >= MIN_POPULATION || c.featureCode === 'PPLC') && c.featureCode !== 'PPLX')
+  // Numbered districts such as "Marseille 02" belong to the city they are named after.
+  .filter((c, _, all) => {
+    const m = /^(.+) \d{1,2}$/.exec(c.name);
+    return !m || !all.some((o) => o.name === m[1] && o.country === c.country);
+  })
   .sort((a, b) => b.population - a.population);
 
 const out = {

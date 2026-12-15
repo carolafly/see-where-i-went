@@ -47,7 +47,7 @@ export async function renderPoster(opts: {
   const b = boundsOf(opts.data, opts.range);
   const view = b ? fitBounds(b, size, 80, 13) : { x: 0.5, y: 0.5, z: 1 };
   const f = { view, size, dpr: scale };
-  drawBase(ctx, opts.base, f, opts.colours);
+  drawBase(ctx, opts.base, f, opts.colours, opts.zones);
   const layer = document.createElement('canvas');
   layer.width = canvas.width;
   layer.height = map * scale;

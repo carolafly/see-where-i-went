@@ -10,7 +10,7 @@ import type { LocationHistory, Trip } from './types';
  *
  *   stays     whose town is the place (or in the country)
  *   journeys  that start or end there
- *   positions recorded during those stays
+ *   positions recorded during those stays and journeys
  */
 
 export interface Where {
@@ -32,19 +32,22 @@ export function narrow(h: LocationHistory, geo: Geo, towns: (City | null)[], end
     if (inside(towns[geo.places.placeOf[i]], w)) keep.push(i);
   });
 
-  // Positions during the kept stays. Both lists are sorted by time, so each stay is one slice.
+  const trips = h.trips.filter((_, j) => inside(ends[j][0], w) || inside(ends[j][1], w));
+
+  // Positions during the kept stays and journeys, so the paths between places survive.
+  // Positions are sorted by time, so each stay or journey is one slice; slices are merged where they meet.
   const { t, lat, lon } = h.points;
+  const times = [...keep.map((i) => h.visits[i]), ...trips].map((x) => [x.start, x.end] as const).sort((a, b) => a[0] - b[0]);
   const spans: [number, number][] = [];
   let total = 0;
   let floor = 0;
-  for (const i of keep) {
-    const v = h.visits[i];
-    const a = Math.max(floor, lowerBound(t, v.start));
-    const b = lowerBound(t, v.end + 1);
+  for (const [start, end] of times) {
+    const a = Math.max(floor, lowerBound(t, start));
+    const b = lowerBound(t, end + 1);
     if (b > a) {
       spans.push([a, b]);
       total += b - a;
-      floor = b; // stays can touch; never count a position twice
+      floor = b; // never count a position twice
     }
   }
   const pt = new Float64Array(total);
@@ -63,7 +66,7 @@ export function narrow(h: LocationHistory, geo: Geo, towns: (City | null)[], end
       ...h,
       points: { t: pt, lat: plat, lon: plon },
       visits: keep.map((i) => h.visits[i]),
-      trips: h.trips.filter((_, j) => inside(ends[j][0], w) || inside(ends[j][1], w)),
+      trips,
     },
     geo: { places: { places: geo.places.places, placeOf: Int32Array.from(keep, (i) => geo.places.placeOf[i]) }, homes: geo.homes },
   };

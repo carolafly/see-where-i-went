@@ -116,10 +116,12 @@ describe('narrowing to a place', () => {
     // Every journey kept starts or ends in Spain: Lisbon to Madrid counts, Lisbon to Porto doesn't.
     expect(spain.history.trips.length).toBeGreaterThan(0);
     expect(spain.history.trips.every((j) => j.from.lon > -7.5 || j.to.lon > -7.5)).toBe(true);
-    // Positions only from stays in Spain, still in time order.
+    // Positions from stays in Spain and the journeys to and from them, still in time order.
     const { t, lon } = spain.history.points;
     expect(t.length).toBeGreaterThan(0);
-    expect([...lon].every((x) => x > -7.5)).toBe(true);
+    expect(t.length).toBeLessThan(h.points.t.length / 2);
+    const tripTime = (x: number) => spain.history.trips.some((j) => x >= j.start && x <= j.end);
+    expect([...lon].every((x, i) => x > -7.5 || tripTime(t[i]))).toBe(true);
     expect(t.every((x, i) => i === 0 || t[i - 1] <= x)).toBe(true);
 
     const madrid = all.top.find((x) => x.city.name === 'Madrid')!.city;
@@ -128,5 +130,44 @@ describe('narrowing to a place', () => {
     expect(mi.top.map((x) => x.city.name)).toEqual(['Madrid']);
     expect(mi.top[0].nights).toBe(all.top.find((x) => x.city.name === 'Madrid')!.nights);
     expect(mi.longest?.to?.name ?? mi.longest?.from?.name).toBe('Madrid');
+  });
+});
+
+describe('the place under a click', () => {
+  it('finds the nearest stay and sums its place, and never opens a hidden home', async () => {
+    const { spotAt, mapLinks } = await import('./spot');
+    const { hideZones } = await import('./map/privacy');
+    const { worldX, worldY } = await import('./map/mercator');
+    const { d, geo, towns, full } = await load(toAndroid(buildStory()), 'Timeline.json');
+    const near = (lat: number, lon: number) => ({ x: worldX(lon), y: worldY(lat), r: 0.00002 }); // about 2 km at this latitude
+    const madrid = spotAt(d, geo, towns, full, near(40.4168, -3.7038), [])!;
+    expect(madrid.city?.name).toBe('Madrid');
+    expect(madrid.stays).toBeGreaterThan(0);
+    expect(madrid.nights).toBeGreaterThan(0);
+    expect(madrid.last).toBeGreaterThan(madrid.first);
+    expect(spotAt(d, geo, towns, full, near(0, -30), [])).toBeNull(); // the middle of the Atlantic
+
+    // Home: found without zones, hidden with them.
+    const home = geo.places.places[geo.homes[0]];
+    const zones = hideZones([home], () => 0.5);
+    expect(spotAt(d, geo, towns, full, near(home.lat, home.lon), [])?.place.id).toBe(home.id);
+    expect(spotAt(d, geo, towns, full, near(home.lat, home.lon), zones)?.place.id).not.toBe(home.id);
+
+    expect(mapLinks({ lat: 40.4168, lon: -3.7038 }).osm).toBe('https://www.openstreetmap.org/?mlat=40.41680&mlon=-3.70380#map=17/40.41680/-3.70380');
+  });
+});
+
+describe('parts of towns', () => {
+  it('finds the nearest name, only within reach', async () => {
+    const { hoodsFrom, nearestHood, hoodsIn } = await import('./hoods');
+    const { worldX, worldY } = await import('./map/mercator');
+    // Made-up names a little apart in Lisbon.
+    const h = hoodsFrom({ names: ['Old Quarter', 'Hill Top'], lat: [387110, 387200], lon: [-91300, -91450] });
+    expect(nearestHood(h, 38.7112, -9.1302)).toBe('Old Quarter');
+    expect(nearestHood(h, 38.7199, -9.1449)).toBe('Hill Top');
+    expect(nearestHood(h, 38.8, -9.13)).toBeNull(); // about 10 km away
+    const x = worldX(-9.13);
+    const y = worldY(38.711);
+    expect(hoodsIn(h, x - 1e-5, y - 1e-5, x + 1e-5, y + 1e-5).map((i) => h.names[i])).toEqual(['Old Quarter']);
   });
 });

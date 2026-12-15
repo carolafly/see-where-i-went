@@ -12,3 +12,6 @@ location-history.json
 Location History.json
 Takeout/
 samples/
+
+# Downloaded map sources (npm run map rebuilds src/data/map from them)
+.map-sources/

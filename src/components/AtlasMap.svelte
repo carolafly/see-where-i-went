@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount, untrack, type Snippet } from 'svelte';
   import { boundsOf, type AtlasData, type Range } from '../lib/atlas';
-  import { loadBasemap, type Basemap } from '../lib/map/basemap';
-  import { drawBase, drawData, type MapMode, type Overlay, type Palette, type ReplayState } from '../lib/map/layers';
+  import { loadBasemap, loadDetail, type Basemap } from '../lib/map/basemap';
+  import { DETAIL_ZOOM, drawBase, drawData, type MapMode, type Overlay, type Palette, type ReplayState } from '../lib/map/layers';
   import { positionAt } from '../lib/replay';
   import { renderPoster, type PosterText } from '../lib/poster';
   import type { Label, Zone } from '../lib/map/layers';
@@ -16,6 +16,7 @@
     sample = false,
     overlay = { zones: [], labels: [] },
     replay = null,
+    onpick,
     children,
   }: {
     data: AtlasData;
@@ -26,6 +27,11 @@
     overlay?: Overlay;
     /** In the Replay view: the track and the moment being shown. */
     replay?: ReplayState | null;
+    /**
+     * A click (or Enter) on the map: where, in world coordinates, and how near
+     * counts as "here". Null when Escape closes what was picked.
+     */
+    onpick?: (at: { x: number; y: number; r: number } | null) => void;
     /** Extra controls drawn over the map, such as the replay bar. */
     children?: Snippet;
   } = $props();
@@ -36,8 +42,9 @@
     ['journeys', 'Journeys'],
     ['replay', 'Replay'],
   ];
-  const LEGEND: Record<MapMode, string> = {
+  const LEGEND: Record<MapMode | 'detail', string> = {
     contours: 'Each ring inward is more time spent',
+    detail: 'Each dot is a place you stayed, bigger for longer. Click one for details.',
     points: 'Each square is a recorded position',
     journeys: 'Each arc is one journey',
     replay: 'The bright line is the last three days',
@@ -62,7 +69,7 @@
     probe.fillStyle = accent;
     probe.fillRect(0, 0, 1, 1);
     const [r, g, b] = probe.getImageData(0, 0, 1, 1).data;
-    return { water: get('--color-water'), land: get('--color-land'), ink: get('--color-ink'), grid: get('--color-grid'), contour: get('--color-contour'), accent, accentRgb: [r, g, b] };
+    return { water: get('--color-water'), land: get('--color-land'), ink: get('--color-ink'), grid: get('--color-grid'), contour: get('--color-contour'), urban: get('--color-urban'), accent, accentRgb: [r, g, b] };
   }
 
   let dataVersion = 0;
@@ -89,6 +96,11 @@
   // The data layer is drawn into its own canvas. While you drag or zoom, that
   // picture is moved and scaled; once you stop, it is drawn again properly.
   const dataCanvas = document.createElement('canvas');
+  // The world map is drawn here and, while you drag or zoom, moved rather than drawn again.
+  const baseCanvas = document.createElement('canvas');
+  let baseView: View | null = null;
+  let baseKey = '';
+  let baseVersion = 0;
   let drawnView: View | null = null;
   let drawnKey = '';
   let interacting = false;
@@ -115,7 +127,21 @@
     }
     const ctx = canvas.getContext('2d')!;
     const f = { view, size, dpr };
-    drawBase(ctx, base, f, palette);
+    const bKey = `${baseVersion}|${paletteVersion}|${overlayVersion}|${w}x${h}`;
+    const baseMoved = !baseView || baseView.x !== view.x || baseView.y !== view.y || baseView.z !== view.z;
+    if (bKey !== baseKey || (baseMoved && !interacting)) {
+      if (baseCanvas.width !== w || baseCanvas.height !== h) {
+        baseCanvas.width = w;
+        baseCanvas.height = h;
+      }
+      drawBase(baseCanvas.getContext('2d')!, base, f, palette, overlay.zones);
+      baseView = { ...view };
+      baseKey = bKey;
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = palette.water;
+    ctx.fillRect(0, 0, w, h);
+    shifted(ctx, baseCanvas, baseView!, dpr);
 
     const key = `${dataVersion}|${mode}|${range.start}|${range.end}|${paletteVersion}|${overlayVersion}|${w}x${h}|${mode === 'replay' ? replay?.time : ''}`;
     const moved = !drawnView || drawnView.x !== view.x || drawnView.y !== view.y || drawnView.z !== view.z;
@@ -128,12 +154,17 @@
       drawnView = { ...view };
       drawnKey = key;
     }
-    const k = scaleOf(view.z) / scaleOf(drawnView!.z);
-    const dx = (drawnView!.x - view.x) * scaleOf(view.z) + (size.width / 2) * (1 - k);
-    const dy = (drawnView!.y - view.y) * scaleOf(view.z) + (size.height / 2) * (1 - k);
+    shifted(ctx, dataCanvas, drawnView!, dpr);
+  }
+
+  /** A layer drawn for view `at`, moved and scaled to where the view is now. */
+  function shifted(ctx: CanvasRenderingContext2D, layer: HTMLCanvasElement, at: View, dpr: number) {
+    const k = scaleOf(view.z) / scaleOf(at.z);
+    const dx = (at.x - view.x) * scaleOf(view.z) + (size.width / 2) * (1 - k);
+    const dy = (at.y - view.y) * scaleOf(view.z) + (size.height / 2) * (1 - k);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(dataCanvas, dx, dy, size.width * k, size.height * k);
+    ctx.drawImage(layer, dx, dy, size.width * k, size.height * k);
   }
 
   $effect(() => {
@@ -184,8 +215,8 @@
   export function fit() {
     const b = boundsOf(data, range);
     // 96 px of margin keeps fitted places clear of the view switch above and the cards below;
-    // zoom 11 at most, so a single place still shows the town around it.
-    if (b && size.width) moveTo(fitBounds(b, size, 96, 11), false);
+    // zoom 13 at most (about 6 km across), so a single place still shows the streets' worth of paths around it.
+    if (b && size.width) moveTo(fitBounds(b, size, 96, 13), false);
   }
 
   // ---- Pointer, wheel and keyboard ------------------------------------------------------
@@ -196,16 +227,22 @@
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
 
+  // A press that doesn't move more than a few pixels is a click, not a drag.
+  let press: { x: number; y: number; moved: boolean } | null = null;
+
   function onPointerDown(e: PointerEvent) {
-    if ((e.target as HTMLElement).closest('button')) return;
+    if ((e.target as HTMLElement).closest('button, a, input, .card, .spot, .replay')) return;
     canvas.setPointerCapture(e.pointerId);
-    pointers.set(e.pointerId, local(e));
+    const at = local(e);
+    pointers.set(e.pointerId, at);
+    press = pointers.size === 1 ? { ...at, moved: false } : null;
   }
 
   function onPointerMove(e: PointerEvent) {
     const prev = pointers.get(e.pointerId);
     if (!prev) return;
     const now = local(e);
+    if (press && Math.hypot(now.x - press.x, now.y - press.y) > 4) press.moved = true;
     if (pointers.size === 1) {
       const s = scaleOf(view.z);
       moveTo({ ...view, x: view.x - (now.x - prev.x) / s, y: view.y - (now.y - prev.y) / s });
@@ -221,7 +258,15 @@
   }
 
   function onPointerUp(e: PointerEvent) {
+    const was = pointers.has(e.pointerId);
     pointers.delete(e.pointerId);
+    if (was && press && !press.moved && e.type === 'pointerup' && mode !== 'replay') pickAt(press.x, press.y, 14);
+    if (!pointers.size) press = null;
+  }
+
+  function pickAt(x: number, y: number, radius: number) {
+    const s = scaleOf(view.z);
+    onpick?.({ x: view.x + (x - size.width / 2) / s, y: view.y + (y - size.height / 2) / s, r: radius / s });
   }
 
   function onWheel(e: WheelEvent) {
@@ -254,6 +299,8 @@
       '=': () => zoomBy(1),
       '-': () => zoomBy(-1),
       '0': fit,
+      Enter: () => pickAt(size.width / 2, size.height / 2, Math.min(size.width, size.height) / 4),
+      Escape: () => onpick?.(null),
     };
     const act = keys[e.key];
     if (act) {
@@ -274,8 +321,17 @@
     loadBasemap()
       .then((b) => {
         base = b;
+        baseVersion++;
         drawnKey = '';
         request();
+        // Lakes, rivers and built-up areas come second, so the map isn't held up for them.
+        loadDetail()
+          .then((detail) => {
+            base = { ...b, detail };
+            baseVersion++;
+            request();
+          })
+          .catch(() => {});
       })
       .catch(() => (baseFailed = true));
     return () => {
@@ -300,7 +356,7 @@
   });
 
   const label = $derived(
-    `${MODES.find(([m]) => m === mode)![1]} map of your location history.${overlay.zones.length ? ' Your home is hidden.' : ''} Drag or use the arrow keys to move, the plus and minus keys to zoom, and 0 to fit your data.`,
+    `${MODES.find(([m]) => m === mode)![1]} map of your location history.${overlay.zones.length ? ' Your home is hidden.' : ''} Drag or use the arrow keys to move, the plus and minus keys to zoom, and 0 to fit your data. Click a place, or press Enter for the one nearest the centre, to see when you were there.`,
   );
 </script>
 
@@ -356,7 +412,11 @@
   </div>
 
   <div class="card legend" class:hidden={mode === 'replay'}>
-    {#if mode === 'contours'}
+    {#if mode === 'contours' && view.z >= DETAIL_ZOOM}
+      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
+        <path class="path" d="M3 24 L10 17 L16 20 L25 8" /><circle class="stay" cx="10" cy="17" r="3.5" /><circle class="stay" cx="23" cy="10" r="6" />
+      </svg>
+    {:else if mode === 'contours'}
       <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
         <circle class="ring" cx="15" cy="15" r="13" /><circle class="ring" cx="15" cy="15" r="8.5" /><circle class="core" cx="15" cy="15" r="4" />
       </svg>
@@ -369,7 +429,7 @@
     {:else}
       <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path class="trail" d="M3 25 C 8 18, 12 22, 18 12" /><circle class="here" cx="21" cy="9" r="4" /></svg>
     {/if}
-    <span>{LEGEND[mode]}</span>
+    <span>{LEGEND[mode === 'contours' && view.z >= DETAIL_ZOOM ? 'detail' : mode]}</span>
   </div>
 </div>
 
@@ -401,6 +461,8 @@
   .ring { fill: none; stroke: var(--color-contour); stroke-width: 1; }
   .core { fill: none; stroke: var(--color-accent); stroke-width: 2; }
   .dot { fill: var(--color-accent); }
+  .path { fill: none; stroke: var(--color-contour); stroke-width: 1.5; stroke-linejoin: round; }
+  .stay { fill: var(--color-accent); stroke: var(--color-ink); stroke-width: 1.25; }
   .trail { fill: none; stroke: var(--color-accent); stroke-width: 3; stroke-linecap: round; }
   .here { fill: var(--color-accent); stroke: var(--color-ink); stroke-width: 1.5; }
   .arc { fill: none; stroke: var(--color-accent); stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; }

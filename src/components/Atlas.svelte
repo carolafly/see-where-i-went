@@ -13,6 +13,8 @@
   import { hideZones } from '../lib/map/privacy';
   import { fileName, positionsCsv, save, staysGeoJson } from '../lib/export';
   import { narrow, tripTowns, type Where } from '../lib/where';
+  import { mapLinks, spotAt } from '../lib/spot';
+  import { loadHoods, nearestHood, type Hoods } from '../lib/hoods';
   import { buildTrack, movingWord, positionAt, toLatLon, whatAt, type Track } from '../lib/replay';
   import type { Format } from '../lib/types';
 
@@ -133,7 +135,7 @@
         [formatDistance(totals.metres), 'travelled'],
         [facts ? count.format(facts.nightsAway) : '–', 'nights away'],
       ];
-      const credit = `Made with See Where I Went.${zones.length ? ' Home is hidden.' : ''} Map: Natural Earth. Towns: GeoNames.`;
+      const credit = `Made with See Where I Went.${zones.length ? ' Home is hidden.' : ''} Map: Natural Earth. Places: GeoNames.`;
       // A poster is for showing, so home is hidden on it whatever the switch says.
       const blob = await atlasMap.poster(zones, top, { title, figures, credit });
       save(blob, fileName(range, 'png'));
@@ -160,6 +162,26 @@
     save(new Blob([staysGeoJson(history, range)], { type: 'application/geo+json' }), fileName(range, 'geojson'));
   }
 
+  // ---- The place under a click -----------------------------------------------------------
+  // Kept as a point, so the card follows the selected time and place.
+  let pickedAt = $state.raw<{ x: number; y: number; r: number } | null>(null);
+  const spot = $derived(pickedAt ? spotAt(view, viewGeo, towns, range, pickedAt, showHome ? [] : zones) : null);
+  $effect(() => {
+    void mode;
+    untrack(() => (pickedAt = null));
+  });
+  let hoods = $state.raw<Hoods | null>(null);
+  const spotHood = $derived(spot && hoods ? nearestHood(hoods, spot.place.lat, spot.place.lon) : null);
+  const spotName = $derived(spot ? (spot.place.name ?? spotHood ?? spot.city?.name ?? 'A place in open country') : '');
+  // Under the name: the part of town and the town, whichever the name isn't already.
+  const spotWhere = $derived(spot ? [spotHood, spot.city?.name].filter((x) => x && x !== spotName).join(', ') : '');
+  const spotWhen = $derived.by(() => {
+    if (!spot) return '';
+    const a = formatDay(spot.first);
+    const b = formatDay(spot.last);
+    return a === b ? a : `${a} to ${b}`;
+  });
+
   const townName = (c: City | null) => (c ? c.name : 'open country');
   const stayed = (nights: number, hours: number) => (nights ? plural(nights, 'night') : plural(Math.max(1, Math.round(hours)), 'hour'));
 
@@ -171,6 +193,7 @@
   onMount(() => {
     heading.focus({ preventScroll: true });
     loadGazetteer().then((g) => (gaz = g), () => (townsFailed = true));
+    loadHoods().then((h) => (hoods = h), () => {});
   });
 </script>
 
@@ -206,10 +229,36 @@
 
   <div class="body">
     <main>
-      <AtlasMap bind:this={atlasMap} data={view} {range} bind:mode {theme} sample={loaded.sample} {overlay} {replay}>
+      <AtlasMap bind:this={atlasMap} data={view} {range} onpick={(at) => (pickedAt = at)} bind:mode {theme} sample={loaded.sample} {overlay} {replay}>
         {#if mode === 'replay'}
           <ReplayBar {range} bind:time={replayTime} bind:playing status={replayStatus} />
         {/if}
+        <div class="spot-slot" aria-live="polite">
+          {#if spot}
+            <section class="spot" aria-label="Place details">
+              <div class="spot-head">
+                <h2 class="spot-name">{spotName}</h2>
+                <button type="button" class="icon-btn" aria-label="Close the place details" onclick={() => (pickedAt = null)}>
+                  <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" /></svg>
+                </button>
+              </div>
+              {#if spotWhere}<p class="spot-town">In {spotWhere}</p>{/if}
+              <p class="num spot-coords">{formatCoords(spot.place.lat, spot.place.lon, 4)}</p>
+              <p class="spot-facts">
+                {plural(spot.stays, 'stay')}, {stayed(spot.nights, spot.hours)}<br />
+                <span class="num">{spotWhen}</span>
+              </p>
+              <p class="spot-links">
+                <a href={mapLinks(spot.place).osm} target="_blank" rel="noopener noreferrer">OpenStreetMap</a>
+                <a href={mapLinks(spot.place).google} target="_blank" rel="noopener noreferrer">Google Maps</a>
+              </p>
+              <p class="spot-note">Each link opens this one point on that site.</p>
+              {#if spot.city && where?.city?.index !== spot.city.index}
+                <button type="button" class="btn" onclick={() => goTo({ country: spot!.city!.country, city: spot!.city! })}>Show only {spot.city.name}</button>
+              {/if}
+            </section>
+          {/if}
+        </div>
       </AtlasMap>
       <Timeline {bins} {selection} onselect={(r) => (selection = r)} />
     </main>
@@ -320,7 +369,7 @@
       <p class="note">
         {plural(totals.days, 'day')} recorded, {plural(totals.stays, 'stay')} and {plural(totals.journeys, 'journey')}, from {count.format(totals.points)} positions in {loaded.summary.formats.map((f) => FORMAT_NAMES[f]).join(' and ')}.
         {#if loaded.history.visits.some((v) => v.derived)}Stays and journeys were worked out from the positions.{/if}
-        Town names from GeoNames.
+        Town and neighbourhood names from GeoNames.
       </p>
       <button type="button" class="btn" onclick={onclose}>Start over</button>
     </aside>
@@ -343,7 +392,7 @@
   aside { width: 340px; flex: none; border-left: 1px solid var(--color-ink); padding: var(--space-lg); display: flex; flex-direction: column; gap: var(--space-lg); overflow-y: auto; }
   h1 { font-size: var(--text-2xl); overflow-wrap: break-word; min-width: 0; text-wrap: balance; }
   h1:focus { outline: none; }
-  .figures { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--color-ink); }
+  .figures { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-md); border-top: 1px solid var(--color-ink); }
   .figures div { padding: var(--space-sm) 0; border-bottom: 1px solid var(--color-rule); display: flex; flex-direction: column-reverse; gap: 2px; }
   .figures dd { margin: 0; font-size: var(--text-xl); font-weight: 500; line-height: 1.15; font-variant-numeric: tabular-nums; }
   .figures dt { font-size: var(--text-sm); color: var(--color-muted); }
@@ -377,6 +426,21 @@
   .home { display: flex; flex-direction: column; gap: var(--space-xs); padding-top: var(--space-md); border-top: 1px solid var(--color-rule); }
   .check { display: flex; align-items: center; gap: var(--space-sm); font-size: var(--text-sm); min-height: 44px; cursor: pointer; }
   .check input { width: 18px; height: 18px; margin: 0; accent-color: var(--color-accent); cursor: pointer; }
+  .spot-slot { display: contents; }
+  .spot {
+    position: absolute; top: calc(var(--space-md) + 56px); left: var(--space-md); width: min(290px, calc(100% - 2 * var(--space-md) - 56px));
+    display: flex; flex-direction: column; gap: var(--space-2xs); padding: var(--space-sm) var(--space-md) var(--space-md);
+    background: var(--color-paper-2); border-radius: var(--radius-entry); box-shadow: 0 0 0 1px var(--color-ink), var(--shadow-lift); cursor: default;
+  }
+  .spot-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-sm); }
+  .spot-name { font-size: var(--text-lg); padding: var(--space-2xs) 0 0; border: 0; }
+  .spot-head .icon-btn { flex: none; }
+  .spot-town, .spot-note { font-size: var(--text-sm); color: var(--color-muted); }
+  .spot-coords { font-size: var(--text-xs); color: var(--color-muted); }
+  .spot-facts { font-size: var(--text-sm); }
+  .spot-links { display: flex; gap: var(--space-md); font-size: var(--text-sm); font-weight: 500; margin-top: var(--space-2xs); }
+  .spot .btn { align-self: flex-start; margin-top: var(--space-xs); }
+  .spot p { margin: 0; }
   .downloads { display: flex; flex-direction: column; gap: var(--space-sm); }
   .buttons { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
   .error-note { color: var(--color-ink); }

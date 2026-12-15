@@ -33,8 +33,9 @@ export function formatDistance(metres: number): string {
 }
 
 /** "38.72° N, 9.14° W" */
-export function formatCoords(lat: number, lon: number): string {
-  return `${Math.abs(lat).toFixed(2)}° ${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lon).toFixed(2)}° ${lon >= 0 ? 'E' : 'W'}`;
+/** Two decimals is about a kilometre; four is about ten metres. */
+export function formatCoords(lat: number, lon: number, digits = 2): string {
+  return `${Math.abs(lat).toFixed(digits)}° ${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lon).toFixed(digits)}° ${lon >= 0 ? 'E' : 'W'}`;
 }
 
 const WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];

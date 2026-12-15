@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
-    "cities": "node scripts/build-cities.mjs"
+    "cities": "node scripts/build-cities.mjs",
+    "map": "node scripts/build-map.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
@@ -19,6 +20,7 @@
     "@types/geojson": "^7946.0.16",
     "@types/topojson-client": "^3.1.5",
     "all-the-cities": "^3.1.0",
+    "mapshaper": "^0.8.23",
     "svelte": "^5.61.1",
     "svelte-check": "^4.8.0",
     "typescript": "^6.0.3",

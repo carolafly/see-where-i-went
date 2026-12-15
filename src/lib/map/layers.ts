@@ -2,7 +2,8 @@ import { contourDensity } from 'd3-contour';
 import type { MultiPolygon } from 'geojson';
 import { lowerBound, overlaps, pointSpan, type AtlasData, type Range } from '../atlas';
 import { MAX_GAP_MS, positionAt, type Track } from '../replay';
-import type { Basemap } from './basemap';
+import type { Basemap, Detail, Layer } from './basemap';
+import { hoodsIn } from '../hoods';
 import { latOf, lonOf, scaleOf, worldX, worldY, type Size, type View } from './mercator';
 
 /** The theme's colours, read from its CSS tokens, as the canvas needs them. */
@@ -12,6 +13,8 @@ export interface Palette {
   ink: string;
   grid: string;
   contour: string;
+  /** Built-up areas, a shade off the land. */
+  urban: string;
   accent: string;
   /** The accent as bytes, for writing pixels directly. */
   accentRgb: [number, number, number];
@@ -53,7 +56,7 @@ interface Frame {
 
 // ---- The world ------------------------------------------------------------------------
 
-export function drawBase(ctx: CanvasRenderingContext2D, base: Basemap | null, f: Frame, p: Palette) {
+export function drawBase(ctx: CanvasRenderingContext2D, base: Basemap | null, f: Frame, p: Palette, hide: Zone[] = []) {
   const { view, size, dpr } = f;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = p.water;
@@ -61,18 +64,60 @@ export function drawBase(ctx: CanvasRenderingContext2D, base: Basemap | null, f:
   if (base) {
     const s = scaleOf(view.z);
     ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (size.width / 2 - view.x * s), dpr * (size.height / 2 - view.y * s));
+    // The finer outlines only where they show: zoomed out they cost time and add nothing.
+    const fine = base.detail && view.z >= FINE_ZOOM ? base.detail : null;
+    const land = fine?.land ?? base.land;
     ctx.fillStyle = p.land;
-    ctx.fill(base.land, 'evenodd');
+    ctx.fill(land, 'evenodd');
+    if (base.detail) drawDetailBase(ctx, base.detail, f, p);
     ctx.strokeStyle = p.ink;
     ctx.globalAlpha = 0.22;
     ctx.lineWidth = 0.8 / s;
-    ctx.stroke(base.borders);
+    ctx.stroke(fine?.borders ?? base.borders);
     ctx.globalAlpha = 0.5;
-    ctx.stroke(base.land);
+    ctx.stroke(land);
     ctx.globalAlpha = 1;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   drawGraticule(ctx, f, p);
+  if (base?.detail?.hoods && view.z >= HOOD_ZOOM) drawHoods(ctx, base.detail, f, p, hide);
+}
+
+/** From this zoom (a country across the screen) the map uses Natural Earth's 1:10m outlines. */
+export const FINE_ZOOM = 5;
+
+/** From this zoom (a town across the screen) parts of towns are named. */
+export const HOOD_ZOOM = 11.5;
+const HOOD_FONT = '500 11.5px "Red Hat Text", ui-sans-serif, sans-serif';
+
+/** Names of parts of towns, quieter than your own places, never inside a hidden home. */
+function drawHoods(ctx: CanvasRenderingContext2D, d: Detail, { view, size }: Frame, p: Palette, hide: Zone[]) {
+  const h = d.hoods!;
+  const s = scaleOf(view.z);
+  const half = { w: size.width / 2 / s, h: size.height / 2 / s };
+  ctx.font = HOOD_FONT;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  ctx.lineJoin = 'round';
+  const taken: [number, number, number, number][] = [];
+  for (const i of hoodsIn(h, view.x - half.w, view.y - half.h, view.x + half.w, view.y + half.h)) {
+    if (hide.some((z) => (h.x[i] - z.x) ** 2 + (h.y[i] - z.y) ** 2 < z.r * z.r)) continue;
+    const x = (h.x[i] - view.x) * s + size.width / 2;
+    const y = (h.y[i] - view.y) * s + size.height / 2;
+    const w = ctx.measureText(h.names[i]).width;
+    const box: [number, number, number, number] = [x - w / 2 - 6, y - 9, x + w / 2 + 6, y + 9];
+    if (taken.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
+    taken.push(box);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = p.land;
+    ctx.globalAlpha = 0.85;
+    ctx.strokeText(h.names[i], x, y);
+    ctx.fillStyle = p.ink;
+    ctx.globalAlpha = 0.6;
+    ctx.fillText(h.names[i], x, y);
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'start';
 }
 
 const STEPS = [30, 15, 10, 5, 2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005];
@@ -104,6 +149,42 @@ function drawGraticule(ctx: CanvasRenderingContext2D, { view, size }: Frame, p: 
   ctx.stroke();
 }
 
+/**
+ * Built-up areas, lakes and rivers, each from the zoom Natural Earth gives it:
+ * the great rivers from the world view, a town's own river once you're close.
+ */
+function drawDetailBase(ctx: CanvasRenderingContext2D, d: Detail, { view, size }: Frame, p: Palette) {
+  const z = view.z;
+  const s = scaleOf(z);
+  // What's on screen, with a little margin for river widths.
+  const hw = (size.width / 2 + 8) / s;
+  const hh = (size.height / 2 + 8) / s;
+  const shown = (l: Layer) => l.z <= z + 0.5 && l.x1 >= view.x - hw && l.x0 <= view.x + hw && l.y1 >= view.y - hh && l.y0 <= view.y + hh;
+  ctx.fillStyle = p.urban;
+  for (const l of d.urban) if (shown(l)) ctx.fill(l.path);
+  ctx.fillStyle = p.water;
+  for (const l of d.lakes) if (shown(l)) ctx.fill(l.path, 'evenodd');
+  ctx.strokeStyle = p.water;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  // Natural Earth's rivers are drawn for whole regions and can be a kilometre out, so in a
+  // town, where that would put the river on the wrong street, they fade away.
+  const fade = Math.max(0, Math.min(1, RIVER_FADE + 1 - z));
+  if (!fade) return;
+  ctx.globalAlpha = fade;
+  // Thicker as you zoom in, from a hairline to about three pixels, and the bigger rivers a little more.
+  for (const l of d.rivers) {
+    if (!shown(l)) continue;
+    const px = Math.max(0.6, Math.min(3, (z - l.z) * 0.45 + 0.8));
+    ctx.lineWidth = px / s;
+    ctx.stroke(l.path);
+  }
+  ctx.globalAlpha = 1;
+}
+
+/** Rivers fade out over the zoom step after this one. */
+const RIVER_FADE = 10.5;
+
 // ---- Your data --------------------------------------------------------------------------
 
 export function drawData(ctx: CanvasRenderingContext2D, mode: MapMode, d: AtlasData, r: Range, f: Frame, p: Palette, o: Overlay, replay?: ReplayState | null) {
@@ -114,9 +195,90 @@ export function drawData(ctx: CanvasRenderingContext2D, mode: MapMode, d: AtlasD
     if (replay) drawReplay(ctx, d, r, f, p, o, replay);
   } else if (mode === 'points') drawPoints(ctx, d, r, f, p, o);
   else if (mode === 'journeys') drawJourneys(ctx, d, r, f, p, o);
+  else if (f.view.z >= DETAIL_ZOOM) drawDetail(ctx, d, r, f, p, o);
   else drawContours(ctx, d, r, f, p, o);
   drawZones(ctx, f, p, o);
   drawLabels(ctx, f, p, o);
+}
+
+/** From this zoom (a city across the screen) Contours shows each stay and the paths between them. */
+export const DETAIL_ZOOM = 11;
+
+/** A silence longer than this breaks the path: we don't know which way you went. */
+const PATH_GAP_MS = 30 * 60_000;
+
+/** Up close: the paths you moved along, and a dot for each place you stayed, bigger for longer. */
+function drawDetail(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { view, size }: Frame, p: Palette, o: Overlay) {
+  const s = scaleOf(view.z);
+  const cx = size.width / 2 - view.x * s;
+  const cy = size.height / 2 - view.y * s;
+  const M = 200;
+  const off = (x: number, y: number) => x < -M || y < -M || x > size.width + M || y > size.height + M;
+
+  // Paths: every position joined to the next, unless there was a long silence, a hidden home, or both ends are off screen.
+  const [a, b] = pointSpan(d, r);
+  ctx.beginPath();
+  let pen = false;
+  let px = 0;
+  let py = 0;
+  for (let i = a; i < b; i++) {
+    const x = d.px[i] * s + cx;
+    const y = d.py[i] * s + cy;
+    const broken = i === a || d.t[i] - d.t[i - 1] > PATH_GAP_MS || (o.zones.length > 0 && zoneAt(o, d.px[i], d.py[i]));
+    if (broken || (off(x, y) && off(px, py))) {
+      pen = false;
+    }
+    if (o.zones.length && zoneAt(o, d.px[i], d.py[i])) {
+      px = x;
+      py = y;
+      continue;
+    }
+    if (pen) ctx.lineTo(x, y);
+    else ctx.moveTo(x, y);
+    pen = true;
+    px = x;
+    py = y;
+  }
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = p.land;
+  ctx.globalAlpha = 0.8;
+  ctx.lineWidth = 3.5;
+  ctx.stroke();
+  ctx.strokeStyle = p.contour;
+  ctx.globalAlpha = 0.85;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // Stays: totalled per 8-pixel spot, so a place you went back to often is one dot.
+  const spots = new Map<number, { x: number; y: number; hours: number }>();
+  for (let i = 0; i < d.visits.length; i++) {
+    const v = d.visits[i];
+    if (!overlaps(v, r)) continue;
+    if (o.zones.length && zoneAt(o, d.vx[i], d.vy[i])) continue;
+    const x = d.vx[i] * s + cx;
+    const y = d.vy[i] * s + cy;
+    if (off(x, y)) continue;
+    const hours = Math.max(0.25, (Math.min(v.end, r.end) - Math.max(v.start, r.start)) / 3_600_000);
+    const key = Math.floor(x / 8) * 100_000 + Math.floor(y / 8);
+    const spot = spots.get(key);
+    if (spot) spot.hours += hours;
+    else spots.set(key, { x, y, hours });
+  }
+  // Smallest last, so a short stop next to a long stay stays visible.
+  for (const q of [...spots.values()].sort((m, n) => n.hours - m.hours)) {
+    const rad = Math.min(16, 3.5 + 1.5 * Math.sqrt(q.hours));
+    ctx.beginPath();
+    ctx.arc(q.x, q.y, rad, 0, Math.PI * 2);
+    ctx.fillStyle = p.accent;
+    ctx.globalAlpha = 0.9;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = p.ink;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+  }
 }
 
 let scratch: OffscreenCanvas | HTMLCanvasElement | null = null;
@@ -200,26 +362,38 @@ function drawContours(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { v
   const contours = (density as unknown as { contours(data: number[]): Contours }).contours(xs.map((_, i) => i));
   const LEVELS = 7;
   ctx.lineJoin = 'round';
+  // One path per ring level, outermost first.
+  const paths: Path2D[] = [];
   for (let k = LEVELS - 1; k >= 0; k--) {
     const geometry = contours((contours.max * 0.7) / 1.8 ** k);
-    ctx.beginPath();
+    const path = new Path2D();
     for (const polygon of geometry.coordinates) {
       for (const ring of polygon) {
-        ring.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-        ctx.closePath();
+        ring.forEach(([x, y], i) => (i ? path.lineTo(x, y) : path.moveTo(x, y)));
+        path.closePath();
       }
     }
+    paths.push(path);
+  }
+  // A thin outline in the land colour under every ring first, so rings stay clear over the sea, the grid and borders.
+  ctx.strokeStyle = p.land;
+  ctx.globalAlpha = 0.75;
+  ctx.lineWidth = 3.5;
+  for (const path of paths) ctx.stroke(path);
+  paths.forEach((path, n) => {
+    const k = LEVELS - 1 - n;
     if (k === 0) {
       ctx.strokeStyle = p.accent;
       ctx.globalAlpha = 1;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.25;
     } else {
       ctx.strokeStyle = p.contour;
-      ctx.globalAlpha = 0.95 - (k / LEVELS) * 0.5;
-      ctx.lineWidth = 1;
+      // Outer rings fade a little, never below 70%.
+      ctx.globalAlpha = 1 - (k / LEVELS) * 0.35;
+      ctx.lineWidth = 1.35;
     }
-    ctx.stroke();
-  }
+    ctx.stroke(path);
+  });
   ctx.globalAlpha = 1;
 
   // Each place you stayed, as a small ink mark, at most one per 3-pixel square.

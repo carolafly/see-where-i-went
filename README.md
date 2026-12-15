@@ -36,6 +36,7 @@ Drop the file (or the zip, or the folder) on the page. Or press **Try the sample
 - **Town names** come from the town or city of 10,000 people or more that a place falls in, so a small village takes the name of the nearest bigger town.
 - **Nights** count where you were at 3 am, with the time zone guessed from longitude, so a night near a time-zone border can land on the wrong side.
 - **Stays and journeys in Records.json** are worked out from raw positions: a stay is 15 minutes or more within 150 m. Google's own Timeline exports name them directly and are more exact.
+- **The map has no streets.** Zoomed in, it shows coasts, lakes, rivers, built-up areas and neighbourhood names, all shipped with the site. Each place card links to OpenStreetMap or Google Maps for the streets, and only a click opens them.
 - **Big files**: a 194 MB Records.json with 2 million positions opens in about 3 seconds in a desktop browser. Phones have less memory, so very large files may not open there.
 
 ## Develop
@@ -62,7 +63,10 @@ The Python notebook that started this project is in [`notebook/`](notebook/). It
 
 ## Data
 
-- World map: [Natural Earth](https://www.naturalearthdata.com/) 1:50m countries (public domain), via [world-atlas](https://github.com/topojson/world-atlas).
+- World map: [Natural Earth](https://www.naturalearthdata.com/) 1:10m countries (public domain), via [world-atlas](https://github.com/topojson/world-atlas).
+- Lakes, rivers and built-up areas: Natural Earth 1:10m (public domain), simplified into `src/data/areas.json` and `src/data/rivers.json`.
+- Neighbourhood names: GeoNames (CC BY 4.0), the parts of towns it lists near towns of 10,000 people or more, in `src/data/neighbourhoods.json`.
+- `npm run map` rebuilds both files. It first downloads about 470 MB of sources into `.map-sources/` (left out of git).
 - Town names: [GeoNames](https://www.geonames.org/) (CC BY 4.0), towns of 10,000 people or more with city districts left out, via [all-the-cities](https://github.com/zeke/all-the-cities). `npm run cities` rebuilds `src/data/cities.json`.
 
 ## Licence
