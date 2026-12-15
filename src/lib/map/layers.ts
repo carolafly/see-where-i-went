@@ -18,6 +18,27 @@ export interface Palette {
 
 export type MapMode = 'contours' | 'points' | 'journeys';
 
+/** A circle that hides home: nothing inside it is drawn. World coordinates. */
+export interface Zone {
+  x: number;
+  y: number;
+  r: number;
+}
+
+/** A place name drawn on the map. World coordinates. */
+export interface Label {
+  x: number;
+  y: number;
+  text: string;
+}
+
+export interface Overlay {
+  zones: Zone[];
+  labels: Label[];
+}
+
+const zoneAt = (o: Overlay, x: number, y: number): Zone | undefined => o.zones.find((z) => (x - z.x) ** 2 + (y - z.y) ** 2 < z.r * z.r);
+
 interface Frame {
   view: View;
   size: Size;
@@ -79,19 +100,21 @@ function drawGraticule(ctx: CanvasRenderingContext2D, { view, size }: Frame, p: 
 
 // ---- Your data --------------------------------------------------------------------------
 
-export function drawData(ctx: CanvasRenderingContext2D, mode: MapMode, d: AtlasData, r: Range, f: Frame, p: Palette) {
+export function drawData(ctx: CanvasRenderingContext2D, mode: MapMode, d: AtlasData, r: Range, f: Frame, p: Palette, o: Overlay) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
   ctx.setTransform(f.dpr, 0, 0, f.dpr, 0, 0);
-  if (mode === 'points') drawPoints(ctx, d, r, f, p);
-  else if (mode === 'journeys') drawJourneys(ctx, d, r, f, p);
-  else drawContours(ctx, d, r, f, p);
+  if (mode === 'points') drawPoints(ctx, d, r, f, p, o);
+  else if (mode === 'journeys') drawJourneys(ctx, d, r, f, p, o);
+  else drawContours(ctx, d, r, f, p, o);
+  drawZones(ctx, f, p, o);
+  drawLabels(ctx, f, p, o);
 }
 
 let scratch: OffscreenCanvas | HTMLCanvasElement | null = null;
 
 /** Every position as a 2-pixel square; where many fall on one square it gets more solid. */
-function drawPoints(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { view, size }: Frame, p: Palette) {
+function drawPoints(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { view, size }: Frame, p: Palette, o: Overlay) {
   const CELL = 2;
   const w = Math.ceil(size.width / CELL);
   const h = Math.ceil(size.height / CELL);
@@ -104,6 +127,7 @@ function drawPoints(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { vie
     const x = Math.floor(d.px[i] * s + ox);
     const y = Math.floor(d.py[i] * s + oy);
     if (x < 0 || y < 0 || x >= w || y >= h) continue;
+    if (o.zones.length && zoneAt(o, d.px[i], d.py[i])) continue;
     const k = y * w + x;
     if (counts[k] < 65535) counts[k]++;
   }
@@ -131,7 +155,7 @@ function drawPoints(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { vie
  * per spot on screen, then square-rooted, so a home with thousands of hours
  * makes the highest hill without flattening a weekend away into nothing.
  */
-function drawContours(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { view, size }: Frame, p: Palette) {
+function drawContours(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { view, size }: Frame, p: Palette, o: Overlay) {
   const s = scaleOf(view.z);
   const BAND = 14;
   const margin = BAND * 3;
@@ -140,6 +164,7 @@ function drawContours(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { v
   for (let i = 0; i < d.visits.length; i++) {
     const v = d.visits[i];
     if (!overlaps(v, r)) continue;
+    if (o.zones.length && zoneAt(o, d.vx[i], d.vy[i])) continue;
     const x = (d.vx[i] - view.x) * s + size.width / 2;
     const y = (d.vy[i] - view.y) * s + size.height / 2;
     if (x < -margin || y < -margin || x > size.width + margin || y > size.height + margin) continue;
@@ -204,17 +229,26 @@ function drawContours(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { v
 }
 
 /** Each journey as an arc from where you were to where you went, all bending the same way. */
-function drawJourneys(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { view, size }: Frame, p: Palette) {
+function drawJourneys(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { view, size }: Frame, p: Palette, o: Overlay) {
   const s = scaleOf(view.z);
   const cx = size.width / 2 - view.x * s;
   const cy = size.height / 2 - view.y * s;
   const arcs: number[] = [];
   for (let i = 0; i < d.trips.length; i++) {
     if (!overlaps(d.trips[i], r)) continue;
-    const x0 = d.ax[i] * s + cx;
-    const y0 = d.ay[i] * s + cy;
-    const x1 = d.bx[i] * s + cx;
-    const y1 = d.by[i] * s + cy;
+    // A journey to or from a hidden home ends at the middle of its circle instead.
+    let [wx0, wy0, wx1, wy1] = [d.ax[i], d.ay[i], d.bx[i], d.by[i]];
+    if (o.zones.length) {
+      const za = zoneAt(o, wx0, wy0);
+      const zb = zoneAt(o, wx1, wy1);
+      if (za && za === zb) continue;
+      if (za) [wx0, wy0] = [za.x, za.y];
+      if (zb) [wx1, wy1] = [zb.x, zb.y];
+    }
+    const x0 = wx0 * s + cx;
+    const y0 = wy0 * s + cy;
+    const x1 = wx1 * s + cx;
+    const y1 = wy1 * s + cy;
     const dx = x1 - x0;
     const dy = y1 - y0;
     const len = Math.hypot(dx, dy);
@@ -255,4 +289,62 @@ function drawJourneys(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { v
     }
   }
   ctx.fill();
+}
+
+// ---- Home, hidden, and place names ----------------------------------------------------
+
+const LABEL_FONT = '500 13px "Red Hat Text", ui-sans-serif, sans-serif';
+
+/** Each hidden home as a plain dashed circle, at least 14 pixels across. */
+function drawZones(ctx: CanvasRenderingContext2D, { view, size }: Frame, p: Palette, o: Overlay) {
+  const s = scaleOf(view.z);
+  for (const z of o.zones) {
+    const x = (z.x - view.x) * s + size.width / 2;
+    const y = (z.y - view.y) * s + size.height / 2;
+    const r = Math.max(14, z.r * s);
+    if (x + r < 0 || y + r < 0 || x - r > size.width || y - r > size.height) continue;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = p.land;
+    ctx.fill();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = p.ink;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    label(ctx, p, x + r + 6, y, 'Home, hidden');
+  }
+}
+
+/** Place names, biggest first, skipping any that would overlap one already drawn. */
+function drawLabels(ctx: CanvasRenderingContext2D, { view, size }: Frame, p: Palette, o: Overlay) {
+  const s = scaleOf(view.z);
+  ctx.font = LABEL_FONT;
+  const taken: [number, number, number, number][] = [];
+  for (const l of o.labels) {
+    const x = (l.x - view.x) * s + size.width / 2;
+    const y = (l.y - view.y) * s + size.height / 2;
+    if (x < 0 || y < 0 || x > size.width || y > size.height) continue;
+    if (o.zones.some((z) => Math.hypot(x - ((z.x - view.x) * s + size.width / 2), y - ((z.y - view.y) * s + size.height / 2)) < Math.max(14, z.r * s) + 4)) continue;
+    const w = ctx.measureText(l.text).width;
+    const box: [number, number, number, number] = [x - 4, y - 10, x + 10 + w, y + 10];
+    if (taken.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
+    taken.push(box);
+    ctx.beginPath();
+    ctx.arc(x, y, 3, 0, Math.PI * 2);
+    ctx.fillStyle = p.ink;
+    ctx.fill();
+    label(ctx, p, x + 8, y, l.text);
+  }
+}
+
+function label(ctx: CanvasRenderingContext2D, p: Palette, x: number, y: number, text: string) {
+  ctx.font = LABEL_FONT;
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = p.land;
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = p.ink;
+  ctx.fillText(text, x, y);
 }

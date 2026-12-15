@@ -9,7 +9,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "cities": "node scripts/build-cities.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
@@ -17,6 +18,7 @@
     "@types/d3-contour": "^3.0.6",
     "@types/geojson": "^7946.0.16",
     "@types/topojson-client": "^3.1.5",
+    "all-the-cities": "^3.1.0",
     "svelte": "^5.61.1",
     "svelte-check": "^4.8.0",
     "typescript": "^6.0.3",

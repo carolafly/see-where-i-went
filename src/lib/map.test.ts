@@ -83,3 +83,20 @@ describe('time ranges', () => {
     expect(formatRange({ start: Date.UTC(2023, 2, 3), end: Date.UTC(2024, 7, 14) })).toBe('3 Mar 2023 to 14 Aug 2024');
   });
 });
+
+describe('hiding home', () => {
+  it('keeps home well inside a shifted circle', async () => {
+    const { hideZones, HIDE_RADIUS_M } = await import('./map/privacy');
+    const home = { lat: 38.7139, lon: -9.1334 };
+    const hx = worldX(home.lon);
+    const hy = worldY(home.lat);
+    let shifted = 0;
+    for (let k = 0; k < 200; k++) {
+      const [z] = hideZones([home]);
+      const d = Math.hypot(hx - z.x, hy - z.y);
+      expect(z.r - d).toBeGreaterThan(z.r * (900 / HIDE_RADIUS_M) * 0.99); // at least ~900 m of cover
+      if (d > z.r * 0.05) shifted++;
+    }
+    expect(shifted).toBeGreaterThan(150); // the centre usually isn't home
+  });
+});

@@ -2,6 +2,10 @@
 
 Drop in your Google location history and see every place you went on one map.
 
+Pan and zoom a survey-style map of your stays (contours), raw positions (points) or trips (journeys), narrow it to any stretch of time, and see the countries, towns, nights away, farthest place and longest journey for that time.
+
+Your home is hidden until you choose to show it: nothing is drawn inside a circle around it, and the circle is shifted at random so its centre doesn't give the address away.
+
 Your file is read in your browser and never uploaded. The site has no server, account, cookies or analytics, and its Content-Security-Policy (`connect-src 'none'`) stops the page from sending anything anywhere.
 
 ## Getting your file
@@ -35,6 +39,11 @@ The Python notebook that started this project is in [`notebook/`](notebook/). It
 1. Download your location data: https://support.google.com/accounts/answer/3024190
 2. Copy `Location History.json` into `notebook/`.
 3. Run the notebook.
+
+## Data
+
+- World map: [Natural Earth](https://www.naturalearthdata.com/) 1:50m countries (public domain), via [world-atlas](https://github.com/topojson/world-atlas).
+- Town names: [GeoNames](https://www.geonames.org/) (CC BY 4.0), towns of 10,000 people or more, via [all-the-cities](https://github.com/zeke/all-the-cities). `npm run cities` rebuilds `src/data/cities.json`.
 
 ## Licence
 

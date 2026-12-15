@@ -3,9 +3,13 @@
   import AtlasMap from './AtlasMap.svelte';
   import Timeline from './Timeline.svelte';
   import { binHistory, countIn, prepare, yearRange, type Range } from '../lib/atlas';
+  import { countryName, loadGazetteer, type City, type Gazetteer } from '../lib/cities';
   import type { Loaded } from '../lib/client';
-  import { count, formatDistance, formatRange } from '../lib/format';
-  import type { MapMode } from '../lib/map/layers';
+  import { count, formatCoords, formatDay, formatDistance, formatRange, numberWord, plural } from '../lib/format';
+  import { buildGeo, insightsFor, nameTowns } from '../lib/insights';
+  import type { Label, MapMode, Overlay } from '../lib/map/layers';
+  import { worldX, worldY } from '../lib/map/mercator';
+  import { hideZones } from '../lib/map/privacy';
   import type { Format } from '../lib/types';
 
   let { loaded, theme = $bindable(), onclose }: { loaded: Loaded; theme: 'furrow' | 'midnight'; onclose: () => void } = $props();
@@ -22,17 +26,48 @@
   const data = $derived(prepare(loaded.history, full));
   const bins = $derived(binHistory(data));
   const years = $derived(loaded.summary.years);
+  // Places and homes come first, without the town list, so home is hidden from the first frame.
+  const geo = $derived(buildGeo(loaded.history.visits));
+  const zones = $derived(hideZones(geo.homes.map((id) => geo.places.places[id])));
+
+  // The town list loads after the map; until then the panel says so.
+  let gaz = $state.raw<Gazetteer | null>(null);
+  let townsFailed = $state(false);
+  const towns = $derived(gaz ? nameTowns(geo, gaz) : null);
 
   let selection = $state<Range | null>(null);
   let mode = $state<MapMode>('contours');
+  let showHome = $state(false);
   const range = $derived(selection ?? full);
   const totals = $derived(countIn(data, range));
+  const facts = $derived(gaz && towns ? insightsFor(data, geo, towns, gaz, range) : null);
+
+  const labels = $derived.by((): Label[] => {
+    const out: Label[] = (facts?.top ?? []).map((t) => ({ x: worldX(t.city.lon), y: worldY(t.city.lat), text: t.city.name }));
+    if (showHome && facts?.home) out.unshift({ x: worldX(facts.home.lon), y: worldY(facts.home.lat), text: 'Home' });
+    return out;
+  });
+  const overlay = $derived<Overlay>({ zones: showHome ? [] : zones, labels });
+
+  /** "2024, across four countries" or "2024, in Portugal". */
+  const title = $derived.by(() => {
+    const when = formatRange(range);
+    if (!facts || !facts.countries.length) return when;
+    if (facts.countries.length === 1) return `${when}, in ${countryName(facts.countries[0])}`;
+    return `${when}, across ${numberWord(facts.countries.length)} countries`;
+  });
+
+  const townName = (c: City | null) => (c ? c.name : 'open country');
+  const stayed = (nights: number, hours: number) => (nights ? plural(nights, 'night') : plural(Math.max(1, Math.round(hours)), 'hour'));
 
   /** The year a selection covers exactly, if it does. */
   const pickedYear = $derived(selection ? years.find((y) => { const r = yearRange(y); return r.start === selection!.start && r.end === selection!.end; }) ?? null : null);
 
   let heading: HTMLHeadingElement;
-  onMount(() => heading.focus({ preventScroll: true }));
+  onMount(() => {
+    heading.focus({ preventScroll: true });
+    loadGazetteer().then((g) => (gaz = g), () => (townsFailed = true));
+  });
 </script>
 
 <div class="atlas">
@@ -67,26 +102,78 @@
 
   <div class="body">
     <main>
-      <AtlasMap {data} {range} bind:mode {theme} sample={loaded.sample} />
+      <AtlasMap {data} {range} bind:mode {theme} sample={loaded.sample} {overlay} />
       <Timeline {bins} {selection} onselect={(r) => (selection = r)} />
     </main>
 
     <aside>
-      <h1 bind:this={heading} tabindex="-1">{formatRange(range)}</h1>
+      <h1 bind:this={heading} tabindex="-1">{title}</h1>
       <dl class="figures">
-        <div><dt>days recorded</dt><dd>{count.format(totals.days)}</dd></div>
-        <div><dt>stays</dt><dd>{count.format(totals.stays)}</dd></div>
-        <div><dt>journeys</dt><dd>{count.format(totals.journeys)}</dd></div>
+        <div><dt>countries</dt><dd>{facts ? count.format(facts.countries.length) : '…'}</dd></div>
+        <div><dt>cities and towns</dt><dd>{facts ? count.format(facts.cities) : '…'}</dd></div>
         <div><dt>travelled</dt><dd>{formatDistance(totals.metres)}</dd></div>
+        <div><dt>nights away</dt><dd>{facts ? count.format(facts.nightsAway) : '…'}</dd></div>
       </dl>
-      <p class="note">
-        {count.format(totals.points)} recorded positions, read from {loaded.summary.formats.map((f) => FORMAT_NAMES[f]).join(' and ')}.
-        {#if loaded.history.visits.some((v) => v.derived)}Stays and journeys were worked out from the positions.{/if}
-      </p>
-      <div class="privacy">
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" /></svg>
-        <p>Read on this device. Nothing is uploaded, and closing the tab clears it.</p>
+
+      {#if townsFailed}
+        <p class="note">The town list didn’t load, so places can’t be named. The map still works.</p>
+      {:else if !facts}
+        <p class="note">Naming your places…</p>
+      {:else}
+        {#if facts.top.length}
+          <section class="places" aria-labelledby="most-visited">
+            <h2 id="most-visited">Most visited</h2>
+            <ol>
+              {#each facts.top.slice(0, 5) as t (t.city.index)}
+                <li>
+                  <span class="place">
+                    <span class="name">{t.city.name}</span>
+                    <span class="num coords">{formatCoords(t.city.lat, t.city.lon)}</span>
+                  </span>
+                  <span class="amount">{stayed(t.nights, t.hours)}</span>
+                </li>
+              {/each}
+            </ol>
+          </section>
+        {/if}
+
+        {#if facts.farthest}
+          <div class="fact">
+            <span class="label">Farthest from home</span>
+            <span class="name">{townName(facts.farthest.city)}</span>
+            <span class="amount">{formatDistance(facts.farthest.km * 1000)}</span>
+            <span class="num when">{formatDay(facts.farthest.when)}</span>
+          </div>
+        {/if}
+        {#if facts.longest && facts.longest.km >= 1}
+          <div class="fact">
+            <span class="label">Longest journey</span>
+            <span class="name">{townName(facts.longest.from)} to {townName(facts.longest.to)}</span>
+            <span class="amount">{formatDistance(facts.longest.km * 1000)}</span>
+            <span class="num when">{formatDay(facts.longest.when)}</span>
+          </div>
+        {/if}
+      {/if}
+
+      <div class="home">
+        {#if geo.homes.length}
+          <label class="check">
+            <input type="checkbox" name="show-home" bind:checked={showHome} />
+            Show my home on the map
+          </label>
+          <p class="note">{showHome ? 'Home is shown. It stays on this device either way.' : 'Home is hidden: nothing is drawn inside the dashed circle, which is shifted so its middle isn’t your door.'}</p>
+        {/if}
+        <div class="privacy">
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" /></svg>
+          <p>Read on this device. Nothing is uploaded, and closing the tab clears it.</p>
+        </div>
       </div>
+
+      <p class="note">
+        {plural(totals.days, 'day')} recorded, {plural(totals.stays, 'stay')} and {plural(totals.journeys, 'journey')}, from {count.format(totals.points)} positions in {loaded.summary.formats.map((f) => FORMAT_NAMES[f]).join(' and ')}.
+        {#if loaded.history.visits.some((v) => v.derived)}Stays and journeys were worked out from the positions.{/if}
+        Town names from GeoNames.
+      </p>
       <button type="button" class="btn" onclick={onclose}>Start over</button>
     </aside>
   </div>
@@ -113,7 +200,20 @@
   .figures dd { margin: 0; font-size: var(--text-xl); font-weight: 500; line-height: 1.15; font-variant-numeric: tabular-nums; }
   .figures dt { font-size: var(--text-sm); color: var(--color-muted); }
   .note { font-size: var(--text-sm); color: var(--color-muted); }
-  .privacy { display: flex; gap: var(--space-sm); padding-top: var(--space-md); border-top: 1px solid var(--color-rule); font-size: var(--text-sm); color: var(--color-muted); }
+  h2 { font-size: var(--text-lg); padding-bottom: var(--space-sm); border-bottom: 1px solid var(--color-ink); overflow-wrap: break-word; min-width: 0; text-wrap: balance; }
+  .places ol { margin: 0; padding: 0; list-style: none; }
+  .places li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-sm); align-items: baseline; padding: var(--space-xs) 0; border-bottom: 1px solid var(--color-rule); }
+  .place { display: flex; flex-direction: column; min-width: 0; }
+  .name { font-weight: 500; font-size: var(--text-lg); overflow-wrap: break-word; }
+  .coords, .when { font-size: var(--text-xs); color: var(--color-muted); }
+  .amount { font-size: var(--text-sm); font-variant-numeric: tabular-nums; color: var(--color-ink-2); white-space: nowrap; }
+  .fact { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--space-sm); align-items: baseline; }
+  .fact .label, .fact .when { grid-column: 1 / -1; }
+  .fact .label { font-size: var(--text-sm); color: var(--color-muted); }
+  .home { display: flex; flex-direction: column; gap: var(--space-xs); padding-top: var(--space-md); border-top: 1px solid var(--color-rule); }
+  .check { display: flex; align-items: center; gap: var(--space-sm); font-size: var(--text-sm); min-height: 44px; cursor: pointer; }
+  .check input { width: 18px; height: 18px; margin: 0; accent-color: var(--color-accent); cursor: pointer; }
+  .privacy { display: flex; gap: var(--space-sm); font-size: var(--text-sm); color: var(--color-muted); }
   .privacy svg { flex: none; margin-top: 4px; }
   .privacy rect, .privacy path { stroke: currentColor; stroke-width: 1.3; fill: none; }
   aside .btn { align-self: flex-start; }

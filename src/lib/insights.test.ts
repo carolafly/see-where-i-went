@@ -1,0 +1,92 @@
+import { describe, expect, it } from 'vitest';
+import cityFile from '../data/cities.json';
+import { prepare, yearRange } from './atlas';
+import { countryName, gazetteer } from './cities';
+import { buildGeo, insightsFor, nameTowns } from './insights';
+import { parseSources } from './parse';
+import { stringSource } from './parse/source';
+import { completeHistory } from './parse/stays';
+import { groupPlaces, nightsOf } from './places';
+import { buildStory, toAndroid, toRecords } from './sample';
+import { summarise } from './summary';
+
+const gaz = gazetteer(cityFile);
+
+describe('the town list', () => {
+  it('names the nearest town and its country', () => {
+    expect(gaz.nearest({ lat: 38.7139, lon: -9.1334 })?.name).toBe('Lisbon');
+    expect(gaz.nearest({ lat: 40.4168, lon: -3.7038 })?.name).toBe('Madrid');
+    expect(gaz.nearest({ lat: 0, lon: -140 })).toBeNull(); // the middle of the Pacific
+    expect(countryName('PT')).toBe('Portugal');
+  });
+
+  it('finds towns across the antimeridian', () => {
+    // Just east of the 180th meridian; Labasa, Fiji, is about 75 km west across it.
+    expect(gaz.nearest({ lat: -16.4, lon: -179.9 }, 100)?.name).toBe('Labasa');
+  });
+});
+
+describe('places and nights', () => {
+  it('counts a night when the stay covers 3 am local time', () => {
+    // Lisbon is about 0 h from UTC by longitude: 22:00 to 08:00 covers one 3 am.
+    expect(nightsOf({ start: Date.UTC(2024, 0, 1, 22), end: Date.UTC(2024, 0, 2, 8), lon: -9 })).toEqual([19724, 19724]);
+    expect(nightsOf({ start: Date.UTC(2024, 0, 2, 9), end: Date.UTC(2024, 0, 2, 17), lon: -9 })).toBeNull();
+  });
+
+  it('groups stays by Google place, or by distance without one', () => {
+    const base = { start: 0, end: 3_600_000 };
+    const { places, placeOf } = groupPlaces([
+      { ...base, lat: 38.7139, lon: -9.1334 },
+      { ...base, lat: 38.7141, lon: -9.1336 }, // 30 m away: same place
+      { ...base, lat: 38.7369, lon: -9.1427 }, // 2.6 km away: another
+      { ...base, lat: 1, lon: 1, placeId: 'x' },
+      { ...base, lat: 50, lon: 50, placeId: 'x' }, // same Google place, wherever it says
+    ]);
+    expect(places).toHaveLength(3);
+    expect([...placeOf]).toEqual([0, 0, 1, 2, 2]);
+  });
+});
+
+async function load(text: string, name: string) {
+  const h = completeHistory(await parseSources([stringSource(name, text)]));
+  const s = summarise(h);
+  const d = prepare(h, s.range!);
+  const geo = buildGeo(h.visits);
+  return { d, geo, towns: nameTowns(geo, gaz) };
+}
+
+describe('insights from the sample year', () => {
+  const story = buildStory();
+
+  it('finds home, the towns, countries, nights away and the far points', async () => {
+    const { d, geo, towns } = await load(toAndroid(story), 'Timeline.json');
+    const i = insightsFor(d, geo, towns, gaz, yearRange(2024));
+    expect(i.home?.lat).toBeCloseTo(38.7139, 3);
+    expect(i.home?.lon).toBeCloseTo(-9.1334, 3);
+    expect(i.top[0].city.name).toBe('Lisbon');
+    expect(i.top[0].nights).toBeGreaterThan(300);
+    expect(i.countries.sort()).toEqual(['ES', 'PT']);
+    expect(i.top.map((t) => t.city.name)).toEqual(expect.arrayContaining(['Madrid', 'Sevilla']));
+    // Trips away: 2 nights in Porto, 1 in Coimbra, 3 in Madrid, 2 in Sevilla, repeated through the year.
+    expect(i.nightsAway).toBeGreaterThan(10);
+    expect(i.farthest?.city?.name).toBe('Madrid');
+    expect(i.farthest!.km).toBeGreaterThan(450);
+    expect(i.longest!.km).toBeGreaterThan(450);
+  });
+
+  it('finds the same home from raw Records.json positions', async () => {
+    const { d, geo, towns } = await load(toRecords(story), 'Records.json');
+    const i = insightsFor(d, geo, towns, gaz, yearRange(2024));
+    expect(i.home?.lat).toBeCloseTo(38.7139, 2);
+    expect(i.top[0].city.name).toBe('Lisbon');
+  });
+
+  it('follows the time range', async () => {
+    const { d, geo, towns } = await load(toAndroid(story), 'Timeline.json');
+    const jan = insightsFor(d, geo, towns, gaz, { start: Date.UTC(2024, 0, 1), end: Date.UTC(2024, 0, 31) });
+    // January holds one trip: two nights in Porto.
+    expect(jan.countries).toEqual(['PT']);
+    expect(jan.nightsAway).toBe(2);
+    expect(jan.top.map((t) => t.city.name)).toContain('Porto');
+  });
+});

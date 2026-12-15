@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { overlaps, pointSpan, type AtlasData, type Range } from '../lib/atlas';
   import { loadBasemap, type Basemap } from '../lib/map/basemap';
-  import { drawBase, drawData, type MapMode, type Palette } from '../lib/map/layers';
+  import { drawBase, drawData, type MapMode, type Overlay, type Palette } from '../lib/map/layers';
   import { clampView, fitBounds, metresPerPixel, scaleOf, zoomAround, type Bounds, type Size, type View } from '../lib/map/mercator';
 
   let {
@@ -11,7 +11,8 @@
     mode = $bindable<MapMode>('contours'),
     theme,
     sample = false,
-  }: { data: AtlasData; range: Range; mode?: MapMode; theme: string; sample?: boolean } = $props();
+    overlay = { zones: [], labels: [] },
+  }: { data: AtlasData; range: Range; mode?: MapMode; theme: string; sample?: boolean; overlay?: Overlay } = $props();
 
   const MODES: [MapMode, string][] = [
     ['contours', 'Contours'],
@@ -45,6 +46,13 @@
     const [r, g, b] = probe.getImageData(0, 0, 1, 1).data;
     return { water: get('--color-water'), land: get('--color-land'), ink: get('--color-ink'), grid: get('--color-grid'), contour: get('--color-contour'), accent, accentRgb: [r, g, b] };
   }
+
+  let overlayVersion = 0;
+  $effect(() => {
+    void overlay;
+    overlayVersion++;
+    request();
+  });
 
   $effect(() => {
     void theme;
@@ -84,14 +92,14 @@
     const f = { view, size, dpr };
     drawBase(ctx, base, f, palette);
 
-    const key = `${mode}|${range.start}|${range.end}|${paletteVersion}|${w}x${h}`;
+    const key = `${mode}|${range.start}|${range.end}|${paletteVersion}|${overlayVersion}|${w}x${h}`;
     const moved = !drawnView || drawnView.x !== view.x || drawnView.y !== view.y || drawnView.z !== view.z;
     if (key !== drawnKey || (moved && !interacting)) {
       if (dataCanvas.width !== w || dataCanvas.height !== h) {
         dataCanvas.width = w;
         dataCanvas.height = h;
       }
-      drawData(dataCanvas.getContext('2d')!, mode, data, range, f, palette);
+      drawData(dataCanvas.getContext('2d')!, mode, data, range, f, palette, overlay);
       drawnView = { ...view };
       drawnKey = key;
     }
@@ -258,7 +266,9 @@
     return { px: nice / mpp, half: show(nice / 2), full: `${show(nice)} ${unit}` };
   });
 
-  const label = $derived(`${MODES.find(([m]) => m === mode)![1]} map of your location history. Drag or use the arrow keys to move, the plus and minus keys to zoom, and 0 to fit your data.`);
+  const label = $derived(
+    `${MODES.find(([m]) => m === mode)![1]} map of your location history.${overlay.zones.length ? ' Your home is hidden.' : ''} Drag or use the arrow keys to move, the plus and minus keys to zoom, and 0 to fit your data.`,
+  );
 </script>
 
 <!-- The map pans and zooms with the keyboard (see onKey), so it takes focus and key events. -->
