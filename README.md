@@ -16,8 +16,8 @@ Your file is read in your browser and never uploaded. See [Privacy](#privacy).
 
 | Where | File | How |
 |---|---|---|
-| Android | `Timeline.json` | Settings, Location, Timeline, then Export Timeline data |
-| iPhone | `location-history.json` | Google Maps settings, Personal content, then Export Timeline data |
+| Android | `Timeline.json` | Phone Settings app, Location, Location services, Timeline, then Export Timeline data. Needs Google Maps 11.106 or newer; not on Android Go |
+| iPhone | `location-history.json` | Google Maps, your profile picture, Settings, Location & Privacy, Export Timeline data, then Save to Files. Needs Google Maps 6.93 or newer |
 | Google Takeout (before 2024) | `Records.json`, Semantic Location History, or the whole zip | [takeout.google.com](https://takeout.google.com) |
 
 Since 2024 Google keeps Timeline on your phone, so a new Takeout zip holds only Timeline settings, not your history: export from the phone instead. If you drop a newer Takeout, the page says which steps to follow for the phone it names.

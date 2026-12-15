@@ -149,11 +149,11 @@
     <ol>
       <li>
         <h3>Android</h3>
-        <div><span class="num file">Timeline.json</span><span class="note">Settings, Location, Timeline, then Export Timeline data.</span></div>
+        <div><span class="num file">Timeline.json</span><span class="note">Phone Settings, Location, Location services, Timeline, then Export Timeline data.</span></div>
       </li>
       <li>
         <h3>iPhone</h3>
-        <div><span class="num file">location-history.json</span><span class="note">Google Maps settings, Personal content, then Export Timeline data.</span></div>
+        <div><span class="num file">location-history.json</span><span class="note">In Google Maps: your picture, Settings, Location & Privacy, then Export Timeline data.</span></div>
       </li>
       <li>
         <h3>Google Takeout</h3>

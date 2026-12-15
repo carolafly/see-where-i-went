@@ -22,8 +22,8 @@ export interface OpenedSources {
   close(): Promise<void>;
 }
 
-const IPHONE_STEPS = 'On your iPhone, open Google Maps, tap your profile picture, then Settings, Personal content and Export Timeline data. Drop the location-history.json it saves here, or open this page on the phone and choose it there.';
-const ANDROID_STEPS = 'On your Android phone, open Settings, then Location, Timeline and Export Timeline data. Drop the Timeline.json it saves here, or open this page on the phone and choose it there.';
+const IPHONE_STEPS = 'On your iPhone, open Google Maps, tap your profile picture, then Settings, Location & Privacy and Export Timeline data, and choose Save to Files. Drop the location-history.json it saves here, or open this page on the phone and choose it there.';
+const ANDROID_STEPS = 'On your Android phone, open the Settings app, then Location, Location services, Timeline and Export Timeline data. Drop the .json file it saves here, or open this page on the phone and choose it there.';
 
 /**
  * Since 2024 Google keeps Timeline on the phone, and a Takeout zip carries
