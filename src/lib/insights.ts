@@ -74,6 +74,8 @@ export interface Insights {
   /** The home for this stretch of time: the home place with the most nights in it. */
   home: Place | null;
   countries: string[];
+  /** Each country with the nights and hours spent in it, most first. */
+  byCountry: { code: string; nights: number; hours: number }[];
   cities: number;
   top: TopCity[];
   nightsAway: number;
@@ -138,9 +140,17 @@ export function insightsFor(d: AtlasData, geo: Geo, placeCity: (City | null)[], 
   }
 
   const top = [...towns.values()].sort((a, b) => b.nights - a.nights || b.hours - a.hours);
+  const perCountry = new Map<string, { code: string; nights: number; hours: number }>();
+  for (const t of top) {
+    const c = perCountry.get(t.city.country) ?? { code: t.city.country, nights: 0, hours: 0 };
+    c.nights += t.nights;
+    c.hours += t.hours;
+    perCountry.set(t.city.country, c);
+  }
   return {
     home,
     countries: [...countries],
+    byCountry: [...perCountry.values()].sort((a, b) => b.nights - a.nights || b.hours - a.hours),
     cities: towns.size,
     top: top.slice(0, 8),
     nightsAway: away.size,

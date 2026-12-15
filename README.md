@@ -4,7 +4,7 @@ Drop in your Google location history and see every place you went on one map.
 
 **Use it at [carolafly.github.io/see-where-i-went](https://carolafly.github.io/see-where-i-went/).**
 
-Pan and zoom a survey-style map of your stays (contours), raw positions (points) or trips (journeys), narrow it to any stretch of time, and see the countries, towns, nights away, farthest place and longest journey for that time.
+Pan and zoom a survey-style map of your stays (contours), raw positions (points) or trips (journeys), narrow it to any stretch of time and to one country or city, and see the countries, towns, nights away, farthest place and longest journey for that time and place. Picking a city also turns the timeline into a record of every visit there.
 
 Replay plays your movements back over time, with a line for the last three days and a note of what you were doing ("Driving near Coimbra"). For the selected time you can download a poster (PNG) to share, every position as CSV, or your stays and journeys as GeoJSON.
 

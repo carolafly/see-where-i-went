@@ -65,6 +65,13 @@
     return { water: get('--color-water'), land: get('--color-land'), ink: get('--color-ink'), grid: get('--color-grid'), contour: get('--color-contour'), accent, accentRgb: [r, g, b] };
   }
 
+  let dataVersion = 0;
+  $effect(() => {
+    void data;
+    dataVersion++;
+    request();
+  });
+
   let overlayVersion = 0;
   $effect(() => {
     void overlay;
@@ -110,7 +117,7 @@
     const f = { view, size, dpr };
     drawBase(ctx, base, f, palette);
 
-    const key = `${mode}|${range.start}|${range.end}|${paletteVersion}|${overlayVersion}|${w}x${h}|${mode === 'replay' ? replay?.time : ''}`;
+    const key = `${dataVersion}|${mode}|${range.start}|${range.end}|${paletteVersion}|${overlayVersion}|${w}x${h}|${mode === 'replay' ? replay?.time : ''}`;
     const moved = !drawnView || drawnView.x !== view.x || drawnView.y !== view.y || drawnView.z !== view.z;
     if (key !== drawnKey || (moved && !interacting)) {
       if (dataCanvas.width !== w || dataCanvas.height !== h) {
@@ -176,7 +183,9 @@
   // ---- Fitting the view to your data ----------------------------------------------------
   export function fit() {
     const b = boundsOf(data, range);
-    if (b && size.width) moveTo(fitBounds(b, size, 64, 13), false);
+    // 96 px of margin keeps fitted places clear of the view switch above and the cards below;
+    // zoom 11 at most, so a single place still shows the town around it.
+    if (b && size.width) moveTo(fitBounds(b, size, 96, 11), false);
   }
 
   // ---- Pointer, wheel and keyboard ------------------------------------------------------

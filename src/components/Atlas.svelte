@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import AtlasMap from './AtlasMap.svelte';
   import ReplayBar from './ReplayBar.svelte';
   import Timeline from './Timeline.svelte';
@@ -12,6 +12,7 @@
   import { worldX, worldY } from '../lib/map/mercator';
   import { hideZones } from '../lib/map/privacy';
   import { fileName, positionsCsv, save, staysGeoJson } from '../lib/export';
+  import { narrow, tripTowns, type Where } from '../lib/where';
   import { buildTrack, movingWord, positionAt, toLatLon, whatAt, type Track } from '../lib/replay';
   import type { Format } from '../lib/types';
 
@@ -27,7 +28,7 @@
   // Worked out once per history (the page remounts this screen for a new file).
   const full = $derived(loaded.summary.range!);
   const data = $derived(prepare(loaded.history, full));
-  const bins = $derived(binHistory(data));
+
   const years = $derived(loaded.summary.years);
   // Places and homes come first, without the town list, so home is hidden from the first frame.
   const geo = $derived(buildGeo(loaded.history.visits));
@@ -38,12 +39,32 @@
   let townsFailed = $state(false);
   const towns = $derived(gaz ? nameTowns(geo, gaz) : null);
 
+  // ---- Narrowing to a place ------------------------------------------------------------
+  // Everything below the map works on `view`: the whole history, or only what happened in one place.
+  let where = $state.raw<Where | null>(null);
+  const ends = $derived(gaz ? tripTowns(loaded.history.trips, gaz) : null);
+  const shown = $derived(where && towns && ends ? narrow(loaded.history, geo, towns, ends, where) : null);
+  const history = $derived(shown?.history ?? loaded.history);
+  const view = $derived(shown ? prepare(shown.history, full) : data);
+  const viewGeo = $derived(shown?.geo ?? geo);
+  const bins = $derived(binHistory(view));
+  const whereName = (w: Where) => w.city?.name ?? countryName(w.country);
+
+  async function goTo(next: Where | null) {
+    where = next;
+    await tick();
+    atlasMap?.fit();
+    heading?.focus({ preventScroll: true });
+    // The lists above may have changed length: bring the top of the panel back into view.
+    (aside?.firstElementChild as HTMLElement | null)?.scrollIntoView({ block: 'nearest' });
+  }
+
   let selection = $state<Range | null>(null);
   let mode = $state<MapMode>('contours');
   let showHome = $state(false);
   const range = $derived(selection ?? full);
-  const totals = $derived(countIn(data, range));
-  const facts = $derived(gaz && towns ? insightsFor(data, geo, towns, gaz, range) : null);
+  const totals = $derived(countIn(view, range));
+  const facts = $derived(gaz && towns ? insightsFor(view, viewGeo, towns, gaz, range) : null);
 
   const labels = $derived.by((): Label[] => {
     const out: Label[] = (facts?.top ?? []).map((t) => ({ x: worldX(t.city.lon), y: worldY(t.city.lat), text: t.city.name }));
@@ -55,6 +76,7 @@
   /** "2024, across four countries" or "2024, in Portugal". */
   const title = $derived.by(() => {
     const when = formatRange(range);
+    if (where) return `${when}, in ${whereName(where)}`;
     if (!facts || !facts.countries.length) return when;
     if (facts.countries.length === 1) return `${when}, in ${countryName(facts.countries[0])}`;
     return `${when}, across ${numberWord(facts.countries.length)} countries`;
@@ -128,14 +150,14 @@
     savingCsv = true;
     await new Promise((r) => setTimeout(r, 30));
     try {
-      save(new Blob(positionsCsv(loaded.history, range), { type: 'text/csv' }), fileName(range, 'csv'));
+      save(new Blob(positionsCsv(history, range), { type: 'text/csv' }), fileName(range, 'csv'));
     } finally {
       savingCsv = false;
     }
   }
 
   function downloadGeoJson() {
-    save(new Blob([staysGeoJson(loaded.history, range)], { type: 'application/geo+json' }), fileName(range, 'geojson'));
+    save(new Blob([staysGeoJson(history, range)], { type: 'application/geo+json' }), fileName(range, 'geojson'));
   }
 
   const townName = (c: City | null) => (c ? c.name : 'open country');
@@ -145,6 +167,7 @@
   const pickedYear = $derived(selection ? years.find((y) => { const r = yearRange(y); return r.start === selection!.start && r.end === selection!.end; }) ?? null : null);
 
   let heading: HTMLHeadingElement;
+  let aside: HTMLElement;
   onMount(() => {
     heading.focus({ preventScroll: true });
     loadGazetteer().then((g) => (gaz = g), () => (townsFailed = true));
@@ -183,7 +206,7 @@
 
   <div class="body">
     <main>
-      <AtlasMap bind:this={atlasMap} {data} {range} bind:mode {theme} sample={loaded.sample} {overlay} {replay}>
+      <AtlasMap bind:this={atlasMap} data={view} {range} bind:mode {theme} sample={loaded.sample} {overlay} {replay}>
         {#if mode === 'replay'}
           <ReplayBar {range} bind:time={replayTime} bind:playing status={replayStatus} />
         {/if}
@@ -191,7 +214,18 @@
       <Timeline {bins} {selection} onselect={(r) => (selection = r)} />
     </main>
 
-    <aside>
+    <aside bind:this={aside}>
+      {#if where}
+        <nav class="crumbs" aria-label="Place">
+          <button type="button" class="crumb" onclick={() => goTo(null)}>All places</button>
+          <span aria-hidden="true">›</span>
+          {#if where.city}
+            <button type="button" class="crumb" onclick={() => goTo({ country: where!.country })}>{countryName(where.country)}</button>
+            <span aria-hidden="true">›</span>
+          {/if}
+          <span aria-current="page">{whereName(where)}</span>
+        </nav>
+      {/if}
       <h1 bind:this={heading} tabindex="-1">{title}</h1>
       <dl class="figures">
         <div><dt>countries</dt><dd>{facts ? count.format(facts.countries.length) : '…'}</dd></div>
@@ -205,17 +239,35 @@
       {:else if !facts}
         <p class="note">Naming your places…</p>
       {:else}
-        {#if facts.top.length}
+        {#if !where && facts.byCountry.length > 1}
+          <section class="places" aria-labelledby="countries">
+            <h2 id="countries">Countries</h2>
+            <ol>
+              {#each facts.byCountry as c (c.code)}
+                <li>
+                  <button type="button" class="pick" aria-label="Show only {countryName(c.code)}" onclick={() => goTo({ country: c.code })}>
+                    <span class="name">{countryName(c.code)}</span>
+                    <span class="amount">{stayed(c.nights, c.hours)}</span>
+                  </button>
+                </li>
+              {/each}
+            </ol>
+          </section>
+        {/if}
+
+        {#if facts.top.length && !where?.city}
           <section class="places" aria-labelledby="most-visited">
             <h2 id="most-visited">Most visited</h2>
             <ol>
-              {#each facts.top.slice(0, 5) as t (t.city.index)}
+              {#each facts.top.slice(0, where ? 8 : 5) as t (t.city.index)}
                 <li>
-                  <span class="place">
-                    <span class="name">{t.city.name}</span>
-                    <span class="num coords">{formatCoords(t.city.lat, t.city.lon)}</span>
-                  </span>
-                  <span class="amount">{stayed(t.nights, t.hours)}</span>
+                  <button type="button" class="pick" aria-label="Show only {t.city.name}" onclick={() => goTo({ country: t.city.country, city: t.city })}>
+                    <span class="place">
+                      <span class="name">{t.city.name}</span>
+                      <span class="num coords">{formatCoords(t.city.lat, t.city.lon)}</span>
+                    </span>
+                    <span class="amount">{stayed(t.nights, t.hours)}</span>
+                  </button>
                 </li>
               {/each}
             </ol>
@@ -262,7 +314,7 @@
           <button type="button" class="btn" onclick={downloadGeoJson}>Map data (GeoJSON)</button>
         </div>
         {#if saveError}<p class="note error-note" role="alert">{saveError}</p>{/if}
-        <p class="note">All three cover the selected time. The poster always hides home. The CSV lists every position and the GeoJSON your stays and journeys, home included: they are your own data.</p>
+        <p class="note">All three cover the selected time{where ? ` in ${whereName(where)}` : ''}. The poster always hides home. The CSV lists every position and the GeoJSON your stays and journeys, home included: they are your own data.</p>
       </section>
 
       <p class="note">
@@ -298,7 +350,23 @@
   .note { font-size: var(--text-sm); color: var(--color-muted); }
   h2 { font-size: var(--text-lg); padding-bottom: var(--space-sm); border-bottom: 1px solid var(--color-ink); overflow-wrap: break-word; min-width: 0; text-wrap: balance; }
   .places ol { margin: 0; padding: 0; list-style: none; }
-  .places li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-sm); align-items: baseline; padding: var(--space-xs) 0; border-bottom: 1px solid var(--color-rule); }
+  .places li { border-bottom: 1px solid var(--color-rule); }
+  .pick {
+    width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-sm); align-items: baseline;
+    padding: var(--space-xs) var(--space-2xs); margin: 0; border: 0; border-radius: 4px; background: none; color: inherit; text-align: left; cursor: pointer;
+    transition: background-color var(--dur-short) var(--ease-out);
+  }
+  .pick:hover { background: var(--color-paper-3); }
+  .pick:active { background: var(--color-paper-2); }
+  .pick:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; transition: none; }
+  .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs) var(--space-xs); font-size: var(--text-sm); color: var(--color-muted); }
+  .crumbs [aria-current] { color: var(--color-ink); font-weight: 500; }
+  .crumb {
+    padding: 0; border: 0; background: none; color: var(--color-ink); font: inherit; cursor: pointer; white-space: nowrap;
+    text-decoration: underline; text-decoration-color: var(--color-accent); text-underline-offset: 0.18em; min-height: 32px;
+  }
+  .crumb:hover { text-decoration-thickness: 2px; }
+  .crumb:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
   .place { display: flex; flex-direction: column; min-width: 0; }
   .name { font-weight: 500; font-size: var(--text-lg); overflow-wrap: break-word; }
   .coords, .when { font-size: var(--text-xs); color: var(--color-muted); }

@@ -52,7 +52,7 @@ async function load(text: string, name: string) {
   const s = summarise(h);
   const d = prepare(h, s.range!);
   const geo = buildGeo(h.visits);
-  return { d, geo, towns: nameTowns(geo, gaz) };
+  return { h, full: s.range!, d, geo, towns: nameTowns(geo, gaz) };
 }
 
 describe('insights from the sample year', () => {
@@ -98,5 +98,35 @@ describe('towns, not districts', () => {
     expect(gaz.nearest({ lat: 52.535, lon: 13.2 })?.name).toBe('Berlin'); // Spandau, at the western edge
     expect(gaz.nearest({ lat: 50.093, lon: 14.45 })?.name).toBe('Prague'); // Karlín
     expect(gaz.nearest({ lat: 52.408, lon: 12.56 })?.name).toBe('Brandenburg an der Havel'); // a town of its own, 70 km out
+  });
+});
+
+describe('narrowing to a place', () => {
+  it('keeps only what happened in Spain, then only in Madrid', async () => {
+    const { narrow, tripTowns } = await import('./where');
+    const { h, full, d, geo, towns } = await load(toAndroid(buildStory()), 'Timeline.json');
+    const ends = tripTowns(h.trips, gaz);
+    const all = insightsFor(d, geo, towns, gaz, full);
+    expect(all.byCountry.map((c) => c.code)).toEqual(['PT', 'ES']); // Portugal has the most nights
+
+    const spain = narrow(h, geo, towns, ends, { country: 'ES' });
+    const es = insightsFor(prepare(spain.history, full), spain.geo, towns, gaz, full);
+    expect(es.countries).toEqual(['ES']);
+    expect(es.top.map((t) => t.city.name).sort()).toEqual(['Madrid', 'Sevilla']);
+    // Every journey kept starts or ends in Spain: Lisbon to Madrid counts, Lisbon to Porto doesn't.
+    expect(spain.history.trips.length).toBeGreaterThan(0);
+    expect(spain.history.trips.every((j) => j.from.lon > -7.5 || j.to.lon > -7.5)).toBe(true);
+    // Positions only from stays in Spain, still in time order.
+    const { t, lon } = spain.history.points;
+    expect(t.length).toBeGreaterThan(0);
+    expect([...lon].every((x) => x > -7.5)).toBe(true);
+    expect(t.every((x, i) => i === 0 || t[i - 1] <= x)).toBe(true);
+
+    const madrid = all.top.find((x) => x.city.name === 'Madrid')!.city;
+    const m = narrow(h, geo, towns, ends, { country: 'ES', city: madrid });
+    const mi = insightsFor(prepare(m.history, full), m.geo, towns, gaz, full);
+    expect(mi.top.map((x) => x.city.name)).toEqual(['Madrid']);
+    expect(mi.top[0].nights).toBe(all.top.find((x) => x.city.name === 'Madrid')!.nights);
+    expect(mi.longest?.to?.name ?? mi.longest?.from?.name).toBe('Madrid');
   });
 });
