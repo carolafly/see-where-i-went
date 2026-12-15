@@ -166,9 +166,9 @@
     <div class="sheet">
       <h2>Your file is read on this device and sent nowhere.</h2>
       <ul>
-        <li>No server, account, cookie or analytics.</li>
-        <li>The world map ships with the page, so looking around tells no one where.</li>
-        <li>Your home stays hidden until you choose to show it.</li>
+        <li>No server, account, cookie or analytics, and the page is locked so it can’t send anything anywhere.</li>
+        <li>The world map and town names ship with the page, so looking around tells no one where.</li>
+        <li>Your home stays hidden until you show it, and is always hidden on the poster.</li>
       </ul>
     </div>
   </section>

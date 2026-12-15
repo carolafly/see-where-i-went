@@ -2,9 +2,12 @@ import { haversine } from './geo';
 import type { LatLon } from './types';
 
 /*
- * Names for places without asking a server: the nearest town or city of
- * 10,000 people or more, from GeoNames (CC BY 4.0), shipped with the site.
- * Countries come from that town's country code, named by the browser.
+ * Names for places without asking a server: the town or city of 10,000
+ * people or more that a place belongs to, from GeoNames (CC BY 4.0), shipped
+ * with the site. City districts are left out of the list, and a big city
+ * reaches further than a small town, so a place on the edge of Berlin is
+ * Berlin rather than the village next to it. Countries come from the town's
+ * country code, named by the browser.
  */
 
 export interface City extends LatLon {
@@ -18,7 +21,7 @@ export interface City extends LatLon {
 
 export interface Gazetteer {
   cities: City[];
-  /** The nearest city within maxKm, or null. */
+  /** The town a place belongs to, within maxKm, or null. */
   nearest(p: LatLon, maxKm?: number): City | null;
 }
 
@@ -37,6 +40,9 @@ export function loadGazetteer(): Promise<Gazetteer> {
   return cached;
 }
 
+/** How far a town reaches: 5 km at least, about 22 km for a city of three million. */
+export const reachOf = (popThousands: number) => Math.max(5_000, 12 * Math.sqrt(popThousands * 1000));
+
 const cellKey = (lat: number, lon: number) => Math.floor(lat + 90) * 400 + Math.floor(lon + 180);
 
 export function gazetteer(f: CityFile): Gazetteer {
@@ -52,8 +58,10 @@ export function gazetteer(f: CityFile): Gazetteer {
   return {
     cities,
     nearest(p, maxKm = 60) {
+      // The town whose reach the place is furthest inside wins.
       let best: City | null = null;
-      let bestD = maxKm * 1000;
+      let bestScore = Infinity;
+      const max = maxKm * 1000;
       const reach = Math.min(6, Math.ceil(maxKm / 100) + 1);
       const cy = Math.floor(p.lat + 90);
       const cx = Math.floor(p.lon + 180);
@@ -61,8 +69,10 @@ export function gazetteer(f: CityFile): Gazetteer {
         for (let dx = -reach; dx <= reach; dx++) {
           for (const c of grid.get((cy + dy) * 400 + ((cx + dx + 360) % 360)) ?? []) {
             const d = haversine(p, c);
-            if (d < bestD) {
-              bestD = d;
+            if (d > max) continue;
+            const score = d / reachOf(c.pop);
+            if (score < bestScore) {
+              bestScore = score;
               best = c;
             }
           }

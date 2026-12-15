@@ -90,3 +90,13 @@ describe('insights from the sample year', () => {
     expect(jan.top.map((t) => t.city.name)).toContain('Porto');
   });
 });
+
+describe('towns, not districts', () => {
+  it('names Berlin rather than its districts or the towns at its edge', () => {
+    expect(gaz.nearest({ lat: 52.531, lon: 13.383 })?.name).toBe('Berlin'); // Mitte, near Tiergarten
+    expect(gaz.nearest({ lat: 52.497, lon: 13.412 })?.name).toBe('Berlin'); // Kreuzberg
+    expect(gaz.nearest({ lat: 52.535, lon: 13.2 })?.name).toBe('Berlin'); // Spandau, at the western edge
+    expect(gaz.nearest({ lat: 50.093, lon: 14.45 })?.name).toBe('Prague'); // Karlín
+    expect(gaz.nearest({ lat: 52.408, lon: 12.56 })?.name).toBe('Brandenburg an der Havel'); // a town of its own, 70 km out
+  });
+});

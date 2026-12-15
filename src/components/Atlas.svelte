@@ -122,8 +122,16 @@
     }
   }
 
-  function downloadCsv() {
-    save(new Blob(positionsCsv(loaded.history, range), { type: 'text/csv' }), fileName(range, 'csv'));
+  let savingCsv = $state(false);
+  async function downloadCsv() {
+    // A big file takes a few seconds to write: show that first, then do it.
+    savingCsv = true;
+    await new Promise((r) => setTimeout(r, 30));
+    try {
+      save(new Blob(positionsCsv(loaded.history, range), { type: 'text/csv' }), fileName(range, 'csv'));
+    } finally {
+      savingCsv = false;
+    }
   }
 
   function downloadGeoJson() {
@@ -250,7 +258,7 @@
         <h2 id="downloads">Download</h2>
         <div class="buttons">
           <button type="button" class="btn" onclick={downloadPoster} disabled={making}>{making ? 'Drawing the poster…' : 'Poster (PNG)'}</button>
-          <button type="button" class="btn" onclick={downloadCsv}>Positions (CSV)</button>
+          <button type="button" class="btn" onclick={downloadCsv} disabled={savingCsv}>{savingCsv ? 'Saving…' : 'Positions (CSV)'}</button>
           <button type="button" class="btn" onclick={downloadGeoJson}>Map data (GeoJSON)</button>
         </div>
         {#if saveError}<p class="note error-note" role="alert">{saveError}</p>{/if}

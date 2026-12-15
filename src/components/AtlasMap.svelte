@@ -281,12 +281,13 @@
   const scale = $derived.by(() => {
     if (!size.width) return null;
     const mpp = metresPerPixel(view);
-    const target = mpp * 110;
-    const pow = 10 ** Math.floor(Math.log10(target));
-    const nice = [5, 2, 1].map((m) => m * pow).find((m) => m <= target) ?? pow;
+    // The shortest round length that is at least 80 pixels, so its labels never touch: 80 to 200 pixels.
+    const least = mpp * 80;
+    const pow = 10 ** Math.floor(Math.log10(least));
+    const nice = [1, 2, 5, 10].map((m) => m * pow).find((m) => m >= least) ?? 10 * pow;
     const unit = nice >= 1000 ? 'km' : 'm';
     const show = (m: number) => `${unit === 'km' ? +(m / 1000).toFixed(1) : Math.round(m)}`;
-    return { px: nice / mpp, half: show(nice / 2), full: `${show(nice)} ${unit}` };
+    return { px: nice / mpp, half: show(nice / 2), full: show(nice), unit };
   });
 
   const label = $derived(
@@ -336,8 +337,11 @@
 
   <div class="card scale" class:hidden={mode === 'replay'}>
     {#if scale}
-      <div class="bar" style:width="{scale.px}px"><span></span><span></span></div>
-      <div class="num ticks" style:width="{scale.px + 24}px"><span>0</span><span>{scale.half}</span><span>{scale.full}</span></div>
+      <div class="rule">
+        <div class="bar" style:width="{scale.px}px"><span></span><span></span></div>
+        <span class="num unit">{scale.unit}</span>
+      </div>
+      <div class="num ticks" style:width="{scale.px}px"><span>0</span><span style:left="50%">{scale.half}</span><span style:left="100%">{scale.full}</span></div>
     {/if}
     <span class="muted">{baseFailed ? 'The world map didn’t load; your data is still drawn' : 'Natural Earth basemap, drawn on your device'}</span>
   </div>
@@ -367,7 +371,7 @@
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 
   .views { position: absolute; top: var(--space-md); left: var(--space-md); }
-  .tools { position: absolute; top: var(--space-md); right: var(--space-md); display: flex; flex-direction: column; gap: var(--space-xs); align-items: flex-end; }
+  .tools { position: absolute; top: var(--space-md); right: var(--space-md); display: flex; isolation: isolate; flex-direction: column; gap: var(--space-xs); align-items: flex-end; }
   .tag { font-size: var(--text-xs); font-weight: 500; padding: var(--space-2xs) var(--space-sm); border-radius: 4px; background: var(--color-ink); color: var(--color-paper); }
 
   .card { position: absolute; bottom: var(--space-md); background: var(--color-paper-2); border: 1px solid var(--color-rule-2); border-radius: var(--radius-key); padding: var(--space-xs) var(--space-sm); font-size: var(--text-xs); color: var(--color-ink); cursor: default; }
@@ -376,7 +380,11 @@
   .bar span { flex: 1; }
   .bar span:first-child { background: var(--color-ink); }
   .bar span:last-child { border: 1px solid var(--color-ink); border-left: 0; }
-  .ticks { display: flex; justify-content: space-between; }
+  .rule { display: flex; align-items: center; gap: var(--space-xs); }
+  .unit { line-height: 1; }
+  .ticks { position: relative; height: 1.2em; }
+  .ticks span { position: absolute; top: 0; left: 0; translate: -50% 0; white-space: nowrap; }
+  .ticks span:first-child { translate: 0 0; }
   .muted { color: var(--color-muted); }
   .card.hidden { display: none; }
   .legend { right: var(--space-md); display: flex; align-items: center; gap: var(--space-sm); max-width: 220px; }
@@ -390,5 +398,8 @@
 
   @media (max-width: 40rem) {
     .legend { display: none; }
+    /* The view switch fills the top row here, so the tag sits beside the fit button instead. */
+    .tools { top: calc(var(--space-md) + 56px); }
+    .tag { position: absolute; right: calc(100% + var(--space-xs)); bottom: 8px; white-space: nowrap; }
   }
 </style>

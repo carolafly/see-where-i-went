@@ -2,13 +2,15 @@
 
 Drop in your Google location history and see every place you went on one map.
 
+**Use it at [carolafly.github.io/see-where-i-went](https://carolafly.github.io/see-where-i-went/).**
+
 Pan and zoom a survey-style map of your stays (contours), raw positions (points) or trips (journeys), narrow it to any stretch of time, and see the countries, towns, nights away, farthest place and longest journey for that time.
 
 Replay plays your movements back over time, with a line for the last three days and a note of what you were doing ("Driving near Coimbra"). For the selected time you can download a poster (PNG) to share, every position as CSV, or your stays and journeys as GeoJSON.
 
 Your home is hidden until you choose to show it, and always on the poster: nothing is drawn inside a circle around it, and the circle is shifted at random so its centre doesn't give the address away.
 
-Your file is read in your browser and never uploaded. The site has no server, account, cookies or analytics, and its Content-Security-Policy (`connect-src 'none'`) stops the page from sending anything anywhere.
+Your file is read in your browser and never uploaded. See [Privacy](#privacy).
 
 ## Getting your file
 
@@ -20,6 +22,20 @@ Your file is read in your browser and never uploaded. The site has no server, ac
 
 Drop the file (or the zip, or the folder) on the page. Or press **Try the sample** to see a made-up year.
 
+## Privacy
+
+- **Nothing leaves your device.** The file is read by a background worker in your browser tab, and every place, town and figure is worked out there. The site is static files on GitHub Pages, with no server, account, cookies, storage or analytics. Closing the tab, or pressing Start over, clears everything.
+- **The page can't send anything.** Its Content-Security-Policy sets `connect-src 'none'` and `form-action 'none'`, so the browser blocks every request the page might make, even through a bug. The fonts, world map and town list ship with the site, so looking around the map makes no requests either.
+- **Home is hidden by default.** It's the place where you spend the most nights, found for each year. Nothing is drawn inside a 1.5 km circle around it, and the circle is moved at random each time a file is opened, so its centre isn't your address. Journeys stop at the circle. The poster always hides home; the CSV and GeoJSON downloads include it, because they are your own data.
+- **What others can still see.** GitHub sees that someone loaded the site, as with any website. A browser extension that can read pages can read this one too.
+
+## Limits
+
+- **Town names** come from the town or city of 10,000 people or more that a place falls in, so a small village takes the name of the nearest bigger town.
+- **Nights** count where you were at 3 am, with the time zone guessed from longitude, so a night near a time-zone border can land on the wrong side.
+- **Stays and journeys in Records.json** are worked out from raw positions: a stay is 15 minutes or more within 150 m. Google's own Timeline exports name them directly and are more exact.
+- **Big files**: a 194 MB Records.json with 2 million positions opens in about 3 seconds in a desktop browser. Phones have less memory, so very large files may not open there.
+
 ## Develop
 
 Needs Node 20 or newer.
@@ -27,7 +43,7 @@ Needs Node 20 or newer.
 ```sh
 npm install
 npm run dev      # local site at http://localhost:5173
-npm test         # parser tests
+npm test         # tests
 npm run check    # type check
 npm run build    # production build in dist/
 ```
@@ -45,7 +61,7 @@ The Python notebook that started this project is in [`notebook/`](notebook/). It
 ## Data
 
 - World map: [Natural Earth](https://www.naturalearthdata.com/) 1:50m countries (public domain), via [world-atlas](https://github.com/topojson/world-atlas).
-- Town names: [GeoNames](https://www.geonames.org/) (CC BY 4.0), towns of 10,000 people or more, via [all-the-cities](https://github.com/zeke/all-the-cities). `npm run cities` rebuilds `src/data/cities.json`.
+- Town names: [GeoNames](https://www.geonames.org/) (CC BY 4.0), towns of 10,000 people or more with city districts left out, via [all-the-cities](https://github.com/zeke/all-the-cities). `npm run cities` rebuilds `src/data/cities.json`.
 
 ## Licence
 

@@ -200,3 +200,27 @@ describe('stays and journeys from raw points', () => {
     expect(h.trips).toHaveLength(story.moves.length);
   });
 });
+
+describe('stays with stray positions', () => {
+  it('keeps one stay through a few far-off fixes, and ends it when you really leave', async () => {
+    const { detectStays } = await import('./parse/stays');
+    const M = 60_000;
+    const t0 = Date.UTC(2024, 0, 1);
+    const t: number[] = [];
+    const lat: number[] = [];
+    const lon: number[] = [];
+    const add = (min: number, la: number, lo: number) => (t.push(t0 + min * M), lat.push(la), lon.push(lo));
+    // An hour at home with ~20 m of noise, interrupted by two cell fixes about 800 m away.
+    for (let m = 0; m <= 60; m += 2) {
+      if (m === 20 || m === 22) add(m, 52.5372, 13.383);
+      else add(m, 52.53 + ((m % 6) - 3) * 0.00006, 13.383 + ((m % 4) - 2) * 0.00008);
+    }
+    // Then leaving for good: 2 km away for an hour.
+    for (let m = 62; m <= 122; m += 2) add(m, 52.548, 13.383);
+    const stays = detectStays({ t: Float64Array.from(t), lat: Float32Array.from(lat), lon: Float32Array.from(lon) });
+    expect(stays).toHaveLength(2);
+    expect(stays[0].end - stays[0].start).toBe(60 * M);
+    expect(stays[0].lat).toBeCloseTo(52.53, 3); // the strays didn't pull the middle
+    expect(stays[1].start).toBe(t0 + 62 * M);
+  });
+});

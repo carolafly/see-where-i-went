@@ -23,34 +23,53 @@ export function completeHistory(h: LocationHistory): LocationHistory {
   return h;
 }
 
+/** Up to this many stray positions in a row (a Wi-Fi or cell fix far off) don't end a stay... */
+const MAX_STRAYS = 3;
+/** ...as long as the positions come back within this long. */
+const STRAY_MS = 10 * 60_000;
+
 export function detectStays({ t, lat, lon }: PointColumns): Visit[] {
   const n = t.length;
   const out: Visit[] = [];
-  // Metres per degree, worked out once per anchor; good enough inside 150 m.
+  const R2 = STAY_RADIUS_M * STAY_RADIUS_M;
   let i = 0;
   while (i < n) {
+    // Metres per degree, worked out once per stay; good enough inside 150 m.
     const cosLat = Math.cos((lat[i] * Math.PI) / 180);
-    let j = i + 1;
     let sumLat = lat[i];
     let sumLon = lon[i];
-    while (j < n && t[j] - t[j - 1] <= MAX_GAP_MS) {
-      const dy = (lat[j] - lat[i]) * 111_320;
-      const dx = (lon[j] - lon[i]) * 111_320 * cosLat;
-      if (dx * dx + dy * dy > STAY_RADIUS_M * STAY_RADIUS_M) break;
+    let count = 1;
+    let last = i; // the last position that counted towards the stay
+    // Distance to the middle of the stay so far, not to its first position, so one early stray can't skew it.
+    const near = (k: number) => {
+      const dy = (lat[k] - sumLat / count) * 111_320;
+      const dx = (lon[k] - sumLon / count) * 111_320 * cosLat;
+      return dx * dx + dy * dy <= R2;
+    };
+    let j = i + 1;
+    while (j < n && t[j] - t[last] <= MAX_GAP_MS) {
+      if (!near(j)) {
+        // Look past a few strays: if the positions come back soon, skip them.
+        let k = j + 1;
+        while (k < n && k - j <= MAX_STRAYS && t[k] - t[last] <= STRAY_MS && !near(k)) k++;
+        if (k >= n || k - j > MAX_STRAYS || t[k] - t[last] > STRAY_MS || !near(k)) break;
+        j = k;
+      }
       sumLat += lat[j];
       sumLon += lon[j];
+      count++;
+      last = j;
       j++;
     }
-    if (t[j - 1] - t[i] >= STAY_MIN_MS) {
-      const count = j - i;
-      const stay: Visit = { lat: sumLat / count, lon: sumLon / count, start: t[i], end: t[j - 1], derived: true };
-      const last = out[out.length - 1];
-      if (last && stay.start - last.end <= MERGE_GAP_MS && haversine(last, stay) <= STAY_RADIUS_M) {
-        last.end = stay.end;
+    if (t[last] - t[i] >= STAY_MIN_MS) {
+      const stay: Visit = { lat: sumLat / count, lon: sumLon / count, start: t[i], end: t[last], derived: true };
+      const prev = out[out.length - 1];
+      if (prev && stay.start - prev.end <= MERGE_GAP_MS && haversine(prev, stay) <= STAY_RADIUS_M) {
+        prev.end = stay.end;
       } else {
         out.push(stay);
       }
-      i = j;
+      i = last + 1;
     } else {
       i++;
     }
