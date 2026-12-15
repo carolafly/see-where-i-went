@@ -1,6 +1,6 @@
 // The "native" build decompresses with the browser's own DecompressionStream, so
 // it needs no WebAssembly (which our Content-Security-Policy doesn't allow).
-import { BlobReader, ZipReader, configure } from '@zip.js/zip.js/index-native.js';
+import { BlobReader, TextWriter, ZipReader, configure } from '@zip.js/zip.js/index-native.js';
 
 // We already run inside a Web Worker; zip.js must not spawn its own (blob: workers
 // would also be blocked by our Content-Security-Policy).
@@ -17,7 +17,31 @@ export interface Source {
 
 export interface OpenedSources {
   sources: Source[];
+  /** Why there is nothing to read, when a Takeout zip turns out to hold no location history. */
+  hint?: string;
   close(): Promise<void>;
+}
+
+const IPHONE_STEPS = 'On your iPhone, open Google Maps, tap your profile picture, then Settings, Personal content and Export Timeline data. Drop the location-history.json it saves here, or open this page on the phone and choose it there.';
+const ANDROID_STEPS = 'On your Android phone, open Settings, then Location, Timeline and Export Timeline data. Drop the Timeline.json it saves here, or open this page on the phone and choose it there.';
+
+/**
+ * Since 2024 Google keeps Timeline on the phone, and a Takeout zip carries
+ * only its settings. Those settings name the phones, so we can say which
+ * steps to follow.
+ */
+export function takeoutHint(settingsJson: string | null): string {
+  let platforms: string[] = [];
+  try {
+    const d = settingsJson ? JSON.parse(settingsJson) : null;
+    platforms = (d?.deviceSettings ?? []).map((x: { platformType?: string }) => String(x.platformType ?? '').toUpperCase());
+  } catch {
+    // Unreadable settings: give both sets of steps.
+  }
+  const ios = platforms.includes('IOS');
+  const android = platforms.includes('ANDROID');
+  const steps = ios && !android ? IPHONE_STEPS : android && !ios ? ANDROID_STEPS : `${IPHONE_STEPS} ${ANDROID_STEPS}`;
+  return `This Takeout has no location history in it: since 2024, Google keeps your Timeline on your phone instead. ${steps}`;
 }
 
 /**
@@ -34,6 +58,7 @@ export function isLocationPath(path: string): boolean {
 export async function openSources(files: File[]): Promise<OpenedSources> {
   const sources: Source[] = [];
   const readers: ZipReader<Blob>[] = [];
+  let hint: string | undefined;
 
   for (const file of files) {
     const lower = file.name.toLowerCase();
@@ -48,6 +73,7 @@ export async function openSources(files: File[]): Promise<OpenedSources> {
       } catch {
         throw new Error(`“${file.name}” doesn’t look like a zip file. Choose the .zip Google sent you, or the .json file inside it.`);
       }
+      const before = sources.length;
       for (const entry of entries) {
         if (entry.directory || !isLocationPath(entry.filename)) continue;
         sources.push({
@@ -62,11 +88,17 @@ export async function openSources(files: File[]): Promise<OpenedSources> {
           },
         });
       }
+      if (sources.length === before && entries.some((e) => /^takeout\//i.test(e.filename))) {
+        // A Takeout with no history. Its small Timeline settings file says which phones hold it.
+        const settings = entries.find((e) => !e.directory && /timeline\/settings\.json$/i.test(e.filename) && e.uncompressedSize < 1 << 20);
+        hint ??= takeoutHint(settings && 'getData' in settings ? await settings.getData(new TextWriter()).catch(() => null) : null);
+      }
     }
   }
 
   return {
     sources,
+    hint,
     close: async () => {
       await Promise.all(readers.map((r) => r.close()));
     },

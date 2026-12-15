@@ -26,7 +26,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         ? { sources: [stringSource('Sample Timeline.json', toAndroid(buildStory()))], close: async () => {} }
         : await openSources(msg.input.files);
     if (!opened.sources.length) {
-      throw new Error('There’s no location history in that. Choose Timeline.json, location-history.json, Records.json, or the Takeout zip that holds them.');
+      throw new Error(opened.hint ?? 'There’s no location history in that. Choose Timeline.json or location-history.json from your phone, or Records.json from a Takeout made before 2024.');
     }
     const history = completeHistory(await parseSources(opened.sources, (done, total, label) => post({ type: 'progress', done, total, label })));
     const summary = summarise(history);

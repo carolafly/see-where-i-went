@@ -224,3 +224,27 @@ describe('stays with stray positions', () => {
     expect(stays[1].start).toBe(t0 + 62 * M);
   });
 });
+
+describe('a Takeout made after 2024', () => {
+  it('says the history is on the phone, with steps for the phone it names', async () => {
+    const { BlobWriter, TextReader, ZipWriter } = await import('@zip.js/zip.js/index-native.js');
+    const { openSources } = await import('./parse/source');
+    const takeout = async (settings: object) => {
+      const writer = new ZipWriter(new BlobWriter('application/zip'));
+      await writer.add('Takeout/Timeline/Settings.json', new TextReader(JSON.stringify(settings)));
+      await writer.add('Takeout/My Activity/Maps/My Activity.html', new TextReader('<html></html>'));
+      return new File([await writer.close()], 'takeout-20261215.zip');
+    };
+    const iphone = await openSources([await takeout({ timelineEnabled: true, deviceSettings: [{ platformType: 'IOS' }, { platformType: 'IOS' }] })]);
+    expect(iphone.sources).toEqual([]);
+    expect(iphone.hint).toMatch(/^This Takeout has no location history/);
+    expect(iphone.hint).toContain('On your iPhone, open Google Maps');
+    expect(iphone.hint).not.toContain('Android');
+    const android = await openSources([await takeout({ deviceSettings: [{ platformType: 'ANDROID' }] })]);
+    expect(android.hint).toContain('On your Android phone');
+    expect(android.hint).not.toContain('iPhone');
+    const unknown = await openSources([await takeout({})]);
+    expect(unknown.hint).toContain('iPhone');
+    expect(unknown.hint).toContain('Android');
+  });
+});
