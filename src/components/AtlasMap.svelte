@@ -1,0 +1,354 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { overlaps, pointSpan, type AtlasData, type Range } from '../lib/atlas';
+  import { loadBasemap, type Basemap } from '../lib/map/basemap';
+  import { drawBase, drawData, type MapMode, type Palette } from '../lib/map/layers';
+  import { clampView, fitBounds, metresPerPixel, scaleOf, zoomAround, type Bounds, type Size, type View } from '../lib/map/mercator';
+
+  let {
+    data,
+    range,
+    mode = $bindable<MapMode>('contours'),
+    theme,
+    sample = false,
+  }: { data: AtlasData; range: Range; mode?: MapMode; theme: string; sample?: boolean } = $props();
+
+  const MODES: [MapMode, string][] = [
+    ['contours', 'Contours'],
+    ['points', 'Points'],
+    ['journeys', 'Journeys'],
+  ];
+  const LEGEND: Record<MapMode, string> = {
+    contours: 'Each ring inward is more time spent',
+    points: 'Each square is a recorded position',
+    journeys: 'Each arc is one journey',
+  };
+
+  let box: HTMLDivElement;
+  let canvas: HTMLCanvasElement;
+  let size = $state<Size>({ width: 0, height: 0 });
+  let view = $state<View>({ x: 0.5, y: 0.5, z: 2 });
+  let base: Basemap | null = null;
+  let baseFailed = $state(false);
+
+  // ---- Colours, read from the theme's tokens ------------------------------------------
+  let palette: Palette | null = null;
+  let paletteVersion = 0;
+
+  function readPalette(): Palette {
+    const css = getComputedStyle(box);
+    const get = (name: string) => css.getPropertyValue(name).trim();
+    const accent = get('--color-accent');
+    const probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+    probe.fillStyle = accent;
+    probe.fillRect(0, 0, 1, 1);
+    const [r, g, b] = probe.getImageData(0, 0, 1, 1).data;
+    return { water: get('--color-water'), land: get('--color-land'), ink: get('--color-ink'), grid: get('--color-grid'), contour: get('--color-contour'), accent, accentRgb: [r, g, b] };
+  }
+
+  $effect(() => {
+    void theme;
+    palette = null; // read again on the next frame, once the new theme is on the page
+    request();
+  });
+
+  // ---- Drawing --------------------------------------------------------------------------
+  // The data layer is drawn into its own canvas. While you drag or zoom, that
+  // picture is moved and scaled; once you stop, it is drawn again properly.
+  const dataCanvas = document.createElement('canvas');
+  let drawnView: View | null = null;
+  let drawnKey = '';
+  let interacting = false;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  let frame = 0;
+
+  function request() {
+    if (!frame) frame = requestAnimationFrame(draw);
+  }
+
+  function draw() {
+    frame = 0;
+    if (!canvas || !size.width) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(size.width * dpr);
+    const h = Math.round(size.height * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    if (!palette) {
+      palette = readPalette();
+      paletteVersion++;
+    }
+    const ctx = canvas.getContext('2d')!;
+    const f = { view, size, dpr };
+    drawBase(ctx, base, f, palette);
+
+    const key = `${mode}|${range.start}|${range.end}|${paletteVersion}|${w}x${h}`;
+    const moved = !drawnView || drawnView.x !== view.x || drawnView.y !== view.y || drawnView.z !== view.z;
+    if (key !== drawnKey || (moved && !interacting)) {
+      if (dataCanvas.width !== w || dataCanvas.height !== h) {
+        dataCanvas.width = w;
+        dataCanvas.height = h;
+      }
+      drawData(dataCanvas.getContext('2d')!, mode, data, range, f, palette);
+      drawnView = { ...view };
+      drawnKey = key;
+    }
+    const k = scaleOf(view.z) / scaleOf(drawnView!.z);
+    const dx = (drawnView!.x - view.x) * scaleOf(view.z) + (size.width / 2) * (1 - k);
+    const dy = (drawnView!.y - view.y) * scaleOf(view.z) + (size.height / 2) * (1 - k);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(dataCanvas, dx, dy, size.width * k, size.height * k);
+  }
+
+  $effect(() => {
+    // Redraw whenever any of these change.
+    void [mode, range.start, range.end, view.x, view.y, view.z, size.width, size.height];
+    request();
+  });
+
+  function moveTo(next: View, live = true) {
+    view = clampView(next, size);
+    if (live) {
+      interacting = true;
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        interacting = false;
+        request();
+      }, 140);
+    }
+  }
+
+  // ---- Fitting the view to your data ----------------------------------------------------
+  function boundsIn(r: Range): Bounds | null {
+    let south = 90, north = -90, west = 180, east = -180;
+    const take = (lat: number, lon: number) => {
+      if (lat < south) south = lat;
+      if (lat > north) north = lat;
+      if (lon < west) west = lon;
+      if (lon > east) east = lon;
+    };
+    for (const v of data.visits) if (overlaps(v, r)) take(v.lat, v.lon);
+    if (south > north) {
+      // No stays in range: fall back to positions (latitudes from world y).
+      const [a, b] = pointSpan(data, r);
+      for (let i = a; i < b; i++) {
+        const lon = data.px[i] * 360 - 180;
+        const lat = (Math.atan(Math.sinh(Math.PI * (1 - 2 * data.py[i]))) * 180) / Math.PI;
+        take(lat, lon);
+      }
+    }
+    return south > north ? null : { south, west, north, east };
+  }
+
+  export function fit() {
+    const b = boundsIn(range);
+    if (b && size.width) moveTo(fitBounds(b, size, 64, 13), false);
+  }
+
+  // ---- Pointer, wheel and keyboard ------------------------------------------------------
+  const pointers = new Map<number, { x: number; y: number }>();
+
+  function local(e: PointerEvent | WheelEvent | MouseEvent) {
+    const r = box.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  function onPointerDown(e: PointerEvent) {
+    if ((e.target as HTMLElement).closest('button')) return;
+    canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, local(e));
+  }
+
+  function onPointerMove(e: PointerEvent) {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    const now = local(e);
+    if (pointers.size === 1) {
+      const s = scaleOf(view.z);
+      moveTo({ ...view, x: view.x - (now.x - prev.x) / s, y: view.y - (now.y - prev.y) / s });
+      pointers.set(e.pointerId, now);
+    } else if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const other = a === prev ? b : a;
+      const before = Math.hypot(prev.x - other.x, prev.y - other.y);
+      const after = Math.hypot(now.x - other.x, now.y - other.y);
+      pointers.set(e.pointerId, now);
+      if (before > 0 && after > 0) moveTo(zoomAround(view, Math.log2(after / before), (now.x + other.x) / 2, (now.y + other.y) / 2, size));
+    }
+  }
+
+  function onPointerUp(e: PointerEvent) {
+    pointers.delete(e.pointerId);
+  }
+
+  function onWheel(e: WheelEvent) {
+    e.preventDefault();
+    const p = local(e);
+    const dz = -e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025);
+    moveTo(zoomAround(view, Math.max(-1, Math.min(1, dz)), p.x, p.y, size));
+  }
+
+  function onDoubleClick(e: MouseEvent) {
+    if ((e.target as HTMLElement).closest('button')) return;
+    const p = local(e);
+    moveTo(zoomAround(view, e.shiftKey ? -1 : 1, p.x, p.y, size), false);
+  }
+
+  function zoomBy(dz: number) {
+    moveTo(zoomAround(view, dz, size.width / 2, size.height / 2, size), false);
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.target !== box) return;
+    const s = scaleOf(view.z);
+    const step = 80 / s;
+    const keys: Record<string, () => void> = {
+      ArrowLeft: () => moveTo({ ...view, x: view.x - step }, false),
+      ArrowRight: () => moveTo({ ...view, x: view.x + step }, false),
+      ArrowUp: () => moveTo({ ...view, y: view.y - step }, false),
+      ArrowDown: () => moveTo({ ...view, y: view.y + step }, false),
+      '+': () => zoomBy(1),
+      '=': () => zoomBy(1),
+      '-': () => zoomBy(-1),
+      '0': fit,
+    };
+    const act = keys[e.key];
+    if (act) {
+      e.preventDefault();
+      act();
+    }
+  }
+
+  onMount(() => {
+    const ro = new ResizeObserver(([entry]) => {
+      const first = !size.width;
+      size = { width: entry.contentRect.width, height: entry.contentRect.height };
+      if (first) fit();
+      else view = clampView(view, size);
+    });
+    ro.observe(box);
+    box.addEventListener('wheel', onWheel, { passive: false });
+    loadBasemap()
+      .then((b) => {
+        base = b;
+        drawnKey = '';
+        request();
+      })
+      .catch(() => (baseFailed = true));
+    return () => {
+      ro.disconnect();
+      box.removeEventListener('wheel', onWheel);
+      cancelAnimationFrame(frame);
+      clearTimeout(settleTimer);
+    };
+  });
+
+  // ---- The scale bar ----------------------------------------------------------------------
+  const scale = $derived.by(() => {
+    if (!size.width) return null;
+    const mpp = metresPerPixel(view);
+    const target = mpp * 110;
+    const pow = 10 ** Math.floor(Math.log10(target));
+    const nice = [5, 2, 1].map((m) => m * pow).find((m) => m <= target) ?? pow;
+    const unit = nice >= 1000 ? 'km' : 'm';
+    const show = (m: number) => `${unit === 'km' ? +(m / 1000).toFixed(1) : Math.round(m)}`;
+    return { px: nice / mpp, half: show(nice / 2), full: `${show(nice)} ${unit}` };
+  });
+
+  const label = $derived(`${MODES.find(([m]) => m === mode)![1]} map of your location history. Drag or use the arrow keys to move, the plus and minus keys to zoom, and 0 to fit your data.`);
+</script>
+
+<!-- The map pans and zooms with the keyboard (see onKey), so it takes focus and key events. -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+<div
+  class="map"
+  bind:this={box}
+  role="application"
+  aria-label="Map"
+  aria-describedby="map-help"
+  tabindex="0"
+  onkeydown={onKey}
+  onpointerdown={onPointerDown}
+  onpointermove={onPointerMove}
+  onpointerup={onPointerUp}
+  onpointercancel={onPointerUp}
+  ondblclick={onDoubleClick}
+>
+  <canvas bind:this={canvas} aria-hidden="true"></canvas>
+  <p id="map-help" class="vh">{label}</p>
+
+  <div class="segs views" role="group" aria-label="Map view">
+    {#each MODES as [m, name] (m)}
+      <button type="button" class="seg" aria-pressed={mode === m} onclick={() => (mode = m)}>{name}</button>
+    {/each}
+  </div>
+
+  <div class="tools">
+    {#if sample}<span class="tag">Sample data</span>{/if}
+    <button type="button" class="icon-btn" aria-label="Zoom in" onclick={() => zoomBy(1)}>
+      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v10M2 7h10" /></svg>
+    </button>
+    <button type="button" class="icon-btn" aria-label="Zoom out" onclick={() => zoomBy(-1)}>
+      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h10" /></svg>
+    </button>
+    <button type="button" class="icon-btn" aria-label="Fit the map to your data" onclick={fit}>
+      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M1.5 5V1.5H5M9 1.5h3.5V5M12.5 9v3.5H9M5 12.5H1.5V9" /></svg>
+    </button>
+  </div>
+
+  <div class="card scale">
+    {#if scale}
+      <div class="bar" style:width="{scale.px}px"><span></span><span></span></div>
+      <div class="num ticks" style:width="{scale.px + 24}px"><span>0</span><span>{scale.half}</span><span>{scale.full}</span></div>
+    {/if}
+    <span class="muted">{baseFailed ? 'The world map didn’t load; your data is still drawn' : 'Natural Earth basemap, drawn on your device'}</span>
+  </div>
+
+  <div class="card legend">
+    {#if mode === 'contours'}
+      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
+        <circle class="ring" cx="15" cy="15" r="13" /><circle class="ring" cx="15" cy="15" r="8.5" /><circle class="core" cx="15" cy="15" r="4" />
+      </svg>
+    {:else if mode === 'points'}
+      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
+        <rect class="dot" x="6" y="9" width="3" height="3" /><rect class="dot" x="14" y="13" width="3" height="3" /><rect class="dot" x="20" y="7" width="3" height="3" /><rect class="dot" x="11" y="20" width="3" height="3" />
+      </svg>
+    {:else}
+      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path class="arc" d="M4 24 Q 10 4 26 10" /></svg>
+    {/if}
+    <span>{LEGEND[mode]}</span>
+  </div>
+</div>
+
+<style>
+  .map { position: relative; flex: 1; min-height: 420px; background: var(--color-water); overflow: hidden; touch-action: none; cursor: grab; user-select: none; }
+  .map:active { cursor: grabbing; }
+  .map:focus-visible { outline-offset: -3px; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+  .views { position: absolute; top: var(--space-md); left: var(--space-md); }
+  .tools { position: absolute; top: var(--space-md); right: var(--space-md); display: flex; flex-direction: column; gap: var(--space-xs); align-items: flex-end; }
+  .tag { font-size: var(--text-xs); font-weight: 500; padding: var(--space-2xs) var(--space-sm); border-radius: 4px; background: var(--color-ink); color: var(--color-paper); }
+
+  .card { position: absolute; bottom: var(--space-md); background: var(--color-paper-2); border: 1px solid var(--color-rule-2); border-radius: var(--radius-key); padding: var(--space-xs) var(--space-sm); font-size: var(--text-xs); color: var(--color-ink); cursor: default; }
+  .scale { left: var(--space-md); display: flex; flex-direction: column; gap: var(--space-2xs); }
+  .bar { display: flex; height: 5px; }
+  .bar span { flex: 1; }
+  .bar span:first-child { background: var(--color-ink); }
+  .bar span:last-child { border: 1px solid var(--color-ink); border-left: 0; }
+  .ticks { display: flex; justify-content: space-between; }
+  .muted { color: var(--color-muted); }
+  .legend { right: var(--space-md); display: flex; align-items: center; gap: var(--space-sm); max-width: 220px; }
+  .legend svg { flex: none; }
+  .ring { fill: none; stroke: var(--color-contour); stroke-width: 1; }
+  .core { fill: none; stroke: var(--color-accent); stroke-width: 2; }
+  .dot { fill: var(--color-accent); }
+  .arc { fill: none; stroke: var(--color-accent); stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; }
+
+  @media (max-width: 40rem) {
+    .legend { display: none; }
+  }
+</style>

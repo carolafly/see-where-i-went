@@ -18,6 +18,8 @@ export interface Visit extends LatLon {
   placeId?: string;
   /** Google's guess at what the place is to the person: HOME, WORK, INFERRED_HOME... */
   semanticType?: string;
+  /** True when we worked the stay out from raw points, because the file had no visits. */
+  derived?: boolean;
 }
 
 /** A movement between two places. */
@@ -68,5 +70,5 @@ export type ToWorker = { type: 'load'; input: HistoryInput };
 
 export type FromWorker =
   | { type: 'progress'; done: number; total: number; label: string }
-  | { type: 'loaded'; summary: Summary }
+  | { type: 'loaded'; summary: Summary; history: LocationHistory; sample: boolean }
   | { type: 'error'; message: string };

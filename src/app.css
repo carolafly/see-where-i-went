@@ -17,7 +17,7 @@
   --color-rule: oklch(88% 0.013 85); --color-rule-2: oklch(80% 0.016 85);
   --color-accent: oklch(70% 0.19 40); --color-accent-ink: oklch(18% 0.006 60); --color-focus: oklch(60% 0.19 40);
   --color-contour: oklch(62% 0.07 58); --color-water: oklch(60% 0.05 232); --color-land: oklch(96% 0.011 85);
-  --color-grid: oklch(88% 0.014 85); --color-sheet: oklch(99.3% 0.004 85); --color-error: oklch(55% 0.19 27);
+  --color-grid: oklch(88% 0.014 85); --color-bar: oklch(84% 0.02 85); --color-sheet: oklch(99.3% 0.004 85); --color-error: oklch(55% 0.19 27);
   --shadow-lift: 0 1px 1px oklch(18% 0.006 60 / 0.1), 0 2px 4px -1px oklch(18% 0.006 60 / 0.1), 0 24px 44px -20px oklch(18% 0.006 60 / 0.42);
 
   --font-display: "Red Hat Display", "Red Hat Text", ui-sans-serif, sans-serif;
@@ -34,7 +34,7 @@
   --color-rule: oklch(29% 0.058 264); --color-rule-2: oklch(40% 0.06 262);
   --color-accent: oklch(82% 0.15 80); --color-accent-ink: oklch(16% 0.05 264); --color-focus: oklch(82% 0.15 80);
   --color-contour: oklch(68% 0.05 250); --color-water: oklch(14% 0.048 264); --color-land: oklch(23% 0.055 264);
-  --color-grid: oklch(29% 0.058 264); --color-sheet: oklch(23% 0.055 264); --color-error: oklch(72% 0.15 27);
+  --color-grid: oklch(29% 0.058 264); --color-bar: oklch(32% 0.05 264); --color-sheet: oklch(23% 0.055 264); --color-error: oklch(72% 0.15 27);
   --shadow-lift: 0 24px 48px -24px oklch(6% 0.04 264 / 0.7);
 }
 
@@ -66,7 +66,7 @@ button, input { font: inherit; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 var(--space-lg);
   border-radius: var(--radius-key); border: 1px solid var(--color-rule-2); background: var(--color-paper-2); color: var(--color-ink);
-  font-size: var(--text-sm); font-weight: 500; cursor: pointer; text-decoration: none;
+  font-size: var(--text-sm); font-weight: 500; cursor: pointer; text-decoration: none; white-space: nowrap;
   box-shadow: inset 0 1px 0 var(--color-sheet), 0 1px 1px var(--color-rule);
   transition: background-color var(--dur-short) var(--ease-out);
 }
@@ -89,6 +89,15 @@ button, input { font: inherit; }
 .seg:hover { background: var(--color-paper-3); }
 .seg:active { transform: translateY(1px); }
 .seg[aria-pressed="true"] { background: var(--color-accent); color: var(--color-accent-ink); }
+
+.icon-btn {
+  width: 40px; height: 40px; flex: none; border-radius: var(--radius-key); border: 1px solid var(--color-rule-2); background: var(--color-paper-2); color: var(--color-ink);
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: background-color var(--dur-short) var(--ease-out);
+}
+.icon-btn:hover { background: var(--color-paper-3); }
+.icon-btn:active { transform: translateY(1px); }
+.icon-btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+.icon-btn svg path { stroke: currentColor; stroke-width: 1.6; fill: none; }
 
 .entry { border-radius: var(--radius-entry); background: var(--color-paper-2); box-shadow: 0 0 0 1px var(--color-ink), var(--shadow-lift); overflow: hidden; }
 .entry-head { background: var(--color-ink); color: var(--color-paper); padding: var(--space-xs) var(--space-lg); font-size: var(--text-sm); font-weight: 500; }

@@ -177,3 +177,26 @@ describe('Takeout paths', () => {
     expect(isLocationPath('Takeout/YouTube/history/watch-history.json')).toBe(false);
   });
 });
+
+describe('stays and journeys from raw points', () => {
+  it('finds the stays and the trips between them in Records.json', async () => {
+    const { completeHistory } = await import('./parse/stays');
+    const story = buildStory({ days: 60 });
+    const h = completeHistory(await parseSources([stringSource('Records.json', toRecords(story))]));
+    // Short stops with only one or two fixes can't be seen, but the long ones must be.
+    const long = story.visits.filter((v) => v.end - v.start >= 3 * 3_600_000);
+    const found = long.filter((v) => h.visits.some((s) => s.start <= v.end && s.end >= v.start && Math.abs(s.lat - v.place.lat) < 0.002));
+    expect(found.length / long.length).toBeGreaterThan(0.9);
+    expect(h.visits.every((v) => v.derived)).toBe(true);
+    expect(h.trips.length).toBeGreaterThan(h.visits.length * 0.5);
+    expect(h.trips.some((t) => (t.meters ?? 0) > 200_000)).toBe(true); // a trip away
+  });
+
+  it('leaves files that already have visits alone', async () => {
+    const { completeHistory } = await import('./parse/stays');
+    const story = buildStory({ days: 20 });
+    const h = completeHistory(await parseSources([stringSource('Timeline.json', toAndroid(story))]));
+    expect(h.visits.some((v) => v.derived)).toBe(false);
+    expect(h.trips).toHaveLength(story.moves.length);
+  });
+});
