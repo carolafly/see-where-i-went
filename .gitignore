@@ -1,0 +1,14 @@
+node_modules/
+dist/
+*.local
+.DS_Store
+.venv/
+.hallmark/
+# Never commit real location data
+*.zip
+Records.json
+Timeline.json
+location-history.json
+Location History.json
+Takeout/
+samples/
