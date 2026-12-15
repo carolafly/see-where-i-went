@@ -100,3 +100,55 @@ describe('hiding home', () => {
     expect(shifted).toBeGreaterThan(150); // the centre usually isn't home
   });
 });
+
+describe('replay', () => {
+  it('follows the track: smooth between close fixes, waiting across silences', async () => {
+    const { buildTrack, positionAt, whatAt, movingWord } = await import('./replay');
+    const H = 3_600_000;
+    const t0 = Date.UTC(2024, 0, 1);
+    const h: LocationHistory = {
+      points: { t: Float64Array.from([t0, t0 + H, t0 + 20 * H]), lat: Float32Array.from([0, 0, 0]), lon: Float32Array.from([0, 10, 20]) },
+      visits: [{ lat: 0, lon: 30, start: t0 + 30 * H, end: t0 + 40 * H }],
+      trips: [{ start: t0, end: t0 + H, from: { lat: 0, lon: 0 }, to: { lat: 0, lon: 10 }, mode: 'IN_PASSENGER_VEHICLE' }],
+      formats: ['records'],
+    };
+    const d = prepare(h, { start: t0, end: t0 + 40 * H });
+    const track = buildTrack(d);
+    expect(track.t.length).toBe(5);
+    expect(positionAt(track, t0 - 1)).toBeNull();
+    expect(lonOf(positionAt(track, t0 + H / 2)!.x)).toBeCloseTo(5, 4); // halfway along
+    expect(lonOf(positionAt(track, t0 + 10 * H)!.x)).toBeCloseTo(10, 4); // a 19-hour silence: waits
+    expect(lonOf(positionAt(track, t0 + 35 * H)!.x)).toBeCloseTo(30, 4); // during the stay
+    expect(whatAt(d, t0 + H / 2)).toEqual({ visit: undefined, trip: 0 });
+    expect(whatAt(d, t0 + 35 * H)).toEqual({ visit: 0, trip: undefined });
+    expect(movingWord('IN_PASSENGER_VEHICLE')).toBe('Driving');
+    expect(movingWord('in train')).toBe('On a train');
+    expect(movingWord()).toBe('Moving');
+  });
+});
+
+describe('downloads', () => {
+  it('writes the selected time as CSV and GeoJSON', async () => {
+    const { positionsCsv, staysGeoJson, fileName } = await import('./export');
+    const t0 = Date.UTC(2024, 0, 1);
+    const D = 86_400_000;
+    const h: LocationHistory = {
+      points: { t: Float64Array.from([t0, t0 + D, t0 + 2 * D]), lat: Float32Array.from([38.7223, 41.1579, 40.4168]), lon: Float32Array.from([-9.1393, -8.6291, -3.7038]) },
+      visits: [
+        { lat: 38.7223, lon: -9.1393, start: t0, end: t0 + D / 2, name: 'Home' },
+        { lat: 40.4168, lon: -3.7038, start: t0 + 2 * D, end: t0 + 3 * D },
+      ],
+      trips: [{ start: t0 + D / 2, end: t0 + D, from: { lat: 38.7223, lon: -9.1393 }, to: { lat: 41.1579, lon: -8.6291 }, mode: 'IN_TRAIN', meters: 274000 }],
+      formats: ['semantic'],
+    };
+    const r = { start: t0, end: t0 + D };
+    const csv = positionsCsv(h, r).join('');
+    expect(csv.trim().split('\n')).toHaveLength(3); // header and two rows: the third position is outside the range
+    expect(csv).toContain('2024-01-01T00:00:00.000Z,38.722301,-9.1393');
+    const geo = JSON.parse(staysGeoJson(h, r));
+    expect(geo.features.map((f: { properties: { kind: string } }) => f.properties.kind)).toEqual(['stay', 'journey']);
+    expect(geo.features[0].geometry.coordinates[0]).toBeCloseTo(-9.1393, 4); // longitude first
+    expect(geo.features[1].properties).toMatchObject({ mode: 'IN_TRAIN', metres: 274000 });
+    expect(fileName(r, 'csv')).toBe('see-where-i-went-2024-01-01-to-2024-01-02.csv');
+  });
+});

@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import AtlasMap from './AtlasMap.svelte';
+  import ReplayBar from './ReplayBar.svelte';
   import Timeline from './Timeline.svelte';
   import { binHistory, countIn, prepare, yearRange, type Range } from '../lib/atlas';
   import { countryName, loadGazetteer, type City, type Gazetteer } from '../lib/cities';
@@ -10,6 +11,8 @@
   import type { Label, MapMode, Overlay } from '../lib/map/layers';
   import { worldX, worldY } from '../lib/map/mercator';
   import { hideZones } from '../lib/map/privacy';
+  import { fileName, positionsCsv, save, staysGeoJson } from '../lib/export';
+  import { buildTrack, movingWord, positionAt, toLatLon, whatAt, type Track } from '../lib/replay';
   import type { Format } from '../lib/types';
 
   let { loaded, theme = $bindable(), onclose }: { loaded: Loaded; theme: 'furrow' | 'midnight'; onclose: () => void } = $props();
@@ -57,6 +60,76 @@
     return `${when}, across ${numberWord(facts.countries.length)} countries`;
   });
 
+  // ---- Replay ---------------------------------------------------------------------------
+  let replayTime = $state(0);
+  let playing = $state(false);
+  let trackCache: Track | null = null;
+  // The track is built the first time Replay is opened.
+  const track = $derived(mode === 'replay' ? (trackCache ??= buildTrack(data)) : null);
+  const replay = $derived(track ? { track, time: replayTime } : null);
+  $effect(() => {
+    const r = range;
+    untrack(() => {
+      if (replayTime < r.start || replayTime > r.end) replayTime = r.start;
+    });
+  });
+  $effect(() => {
+    if (mode !== 'replay') untrack(() => (playing = false));
+  });
+
+  /** What you were doing at the replay's moment, in plain words. */
+  const replayStatus = $derived.by(() => {
+    if (!track) return '';
+    const { visit, trip } = whatAt(data, replayTime);
+    if (visit !== undefined) {
+      const pid = geo.places.placeOf[visit];
+      if (geo.homes.includes(pid)) return 'At home';
+      const town = towns?.[pid];
+      return town ? `Staying in ${town.name}` : 'Staying put';
+    }
+    const here = positionAt(track, replayTime);
+    if (!here) return 'Before your records start';
+    if (!showHome && zones.some((z) => (here.x - z.x) ** 2 + (here.y - z.y) ** 2 < z.r * z.r)) return 'Near home';
+    const town = gaz ? gaz.nearest(toLatLon(here), 60) : null;
+    const doing = trip !== undefined ? movingWord(data.trips[trip].mode) : 'Last seen';
+    return town ? `${doing} near ${town.name}` : doing;
+  });
+
+  // ---- Downloads ------------------------------------------------------------------------
+  let atlasMap: AtlasMap;
+  let making = $state(false);
+  let saveError = $state('');
+
+  async function downloadPoster() {
+    making = true;
+    saveError = '';
+    try {
+      const top = (facts?.top ?? []).map((t) => ({ x: worldX(t.city.lon), y: worldY(t.city.lat), text: t.city.name }));
+      const figures: [string, string][] = [
+        [facts ? count.format(facts.countries.length) : '–', facts?.countries.length === 1 ? 'country' : 'countries'],
+        [facts ? count.format(facts.cities) : '–', 'cities and towns'],
+        [formatDistance(totals.metres), 'travelled'],
+        [facts ? count.format(facts.nightsAway) : '–', 'nights away'],
+      ];
+      const credit = `Made with See Where I Went.${zones.length ? ' Home is hidden.' : ''} Map: Natural Earth. Towns: GeoNames.`;
+      // A poster is for showing, so home is hidden on it whatever the switch says.
+      const blob = await atlasMap.poster(zones, top, { title, figures, credit });
+      save(blob, fileName(range, 'png'));
+    } catch {
+      saveError = 'The poster couldn’t be made. Try a shorter stretch of time.';
+    } finally {
+      making = false;
+    }
+  }
+
+  function downloadCsv() {
+    save(new Blob(positionsCsv(loaded.history, range), { type: 'text/csv' }), fileName(range, 'csv'));
+  }
+
+  function downloadGeoJson() {
+    save(new Blob([staysGeoJson(loaded.history, range)], { type: 'application/geo+json' }), fileName(range, 'geojson'));
+  }
+
   const townName = (c: City | null) => (c ? c.name : 'open country');
   const stayed = (nights: number, hours: number) => (nights ? plural(nights, 'night') : plural(Math.max(1, Math.round(hours)), 'hour'));
 
@@ -102,7 +175,11 @@
 
   <div class="body">
     <main>
-      <AtlasMap {data} {range} bind:mode {theme} sample={loaded.sample} {overlay} />
+      <AtlasMap bind:this={atlasMap} {data} {range} bind:mode {theme} sample={loaded.sample} {overlay} {replay}>
+        {#if mode === 'replay'}
+          <ReplayBar {range} bind:time={replayTime} bind:playing status={replayStatus} />
+        {/if}
+      </AtlasMap>
       <Timeline {bins} {selection} onselect={(r) => (selection = r)} />
     </main>
 
@@ -169,6 +246,17 @@
         </div>
       </div>
 
+      <section class="downloads" aria-labelledby="downloads">
+        <h2 id="downloads">Download</h2>
+        <div class="buttons">
+          <button type="button" class="btn" onclick={downloadPoster} disabled={making}>{making ? 'Drawing the poster…' : 'Poster (PNG)'}</button>
+          <button type="button" class="btn" onclick={downloadCsv}>Positions (CSV)</button>
+          <button type="button" class="btn" onclick={downloadGeoJson}>Map data (GeoJSON)</button>
+        </div>
+        {#if saveError}<p class="note error-note" role="alert">{saveError}</p>{/if}
+        <p class="note">All three cover the selected time. The poster always hides home. The CSV lists every position and the GeoJSON your stays and journeys, home included: they are your own data.</p>
+      </section>
+
       <p class="note">
         {plural(totals.days, 'day')} recorded, {plural(totals.stays, 'stay')} and {plural(totals.journeys, 'journey')}, from {count.format(totals.points)} positions in {loaded.summary.formats.map((f) => FORMAT_NAMES[f]).join(' and ')}.
         {#if loaded.history.visits.some((v) => v.derived)}Stays and journeys were worked out from the positions.{/if}
@@ -213,6 +301,9 @@
   .home { display: flex; flex-direction: column; gap: var(--space-xs); padding-top: var(--space-md); border-top: 1px solid var(--color-rule); }
   .check { display: flex; align-items: center; gap: var(--space-sm); font-size: var(--text-sm); min-height: 44px; cursor: pointer; }
   .check input { width: 18px; height: 18px; margin: 0; accent-color: var(--color-accent); cursor: pointer; }
+  .downloads { display: flex; flex-direction: column; gap: var(--space-sm); }
+  .buttons { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+  .error-note { color: var(--color-ink); }
   .privacy { display: flex; gap: var(--space-sm); font-size: var(--text-sm); color: var(--color-muted); }
   .privacy svg { flex: none; margin-top: 4px; }
   .privacy rect, .privacy path { stroke: currentColor; stroke-width: 1.3; fill: none; }

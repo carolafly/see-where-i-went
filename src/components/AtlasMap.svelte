@@ -1,9 +1,12 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { overlaps, pointSpan, type AtlasData, type Range } from '../lib/atlas';
+  import { onMount, untrack, type Snippet } from 'svelte';
+  import { boundsOf, type AtlasData, type Range } from '../lib/atlas';
   import { loadBasemap, type Basemap } from '../lib/map/basemap';
-  import { drawBase, drawData, type MapMode, type Overlay, type Palette } from '../lib/map/layers';
-  import { clampView, fitBounds, metresPerPixel, scaleOf, zoomAround, type Bounds, type Size, type View } from '../lib/map/mercator';
+  import { drawBase, drawData, type MapMode, type Overlay, type Palette, type ReplayState } from '../lib/map/layers';
+  import { positionAt } from '../lib/replay';
+  import { renderPoster, type PosterText } from '../lib/poster';
+  import type { Label, Zone } from '../lib/map/layers';
+  import { clampView, fitBounds, metresPerPixel, scaleOf, zoomAround, type Size, type View } from '../lib/map/mercator';
 
   let {
     data,
@@ -12,17 +15,32 @@
     theme,
     sample = false,
     overlay = { zones: [], labels: [] },
-  }: { data: AtlasData; range: Range; mode?: MapMode; theme: string; sample?: boolean; overlay?: Overlay } = $props();
+    replay = null,
+    children,
+  }: {
+    data: AtlasData;
+    range: Range;
+    mode?: MapMode;
+    theme: string;
+    sample?: boolean;
+    overlay?: Overlay;
+    /** In the Replay view: the track and the moment being shown. */
+    replay?: ReplayState | null;
+    /** Extra controls drawn over the map, such as the replay bar. */
+    children?: Snippet;
+  } = $props();
 
   const MODES: [MapMode, string][] = [
     ['contours', 'Contours'],
     ['points', 'Points'],
     ['journeys', 'Journeys'],
+    ['replay', 'Replay'],
   ];
   const LEGEND: Record<MapMode, string> = {
     contours: 'Each ring inward is more time spent',
     points: 'Each square is a recorded position',
     journeys: 'Each arc is one journey',
+    replay: 'The bright line is the last three days',
   };
 
   let box: HTMLDivElement;
@@ -92,14 +110,14 @@
     const f = { view, size, dpr };
     drawBase(ctx, base, f, palette);
 
-    const key = `${mode}|${range.start}|${range.end}|${paletteVersion}|${overlayVersion}|${w}x${h}`;
+    const key = `${mode}|${range.start}|${range.end}|${paletteVersion}|${overlayVersion}|${w}x${h}|${mode === 'replay' ? replay?.time : ''}`;
     const moved = !drawnView || drawnView.x !== view.x || drawnView.y !== view.y || drawnView.z !== view.z;
     if (key !== drawnKey || (moved && !interacting)) {
       if (dataCanvas.width !== w || dataCanvas.height !== h) {
         dataCanvas.width = w;
         dataCanvas.height = h;
       }
-      drawData(dataCanvas.getContext('2d')!, mode, data, range, f, palette, overlay);
+      drawData(dataCanvas.getContext('2d')!, mode, data, range, f, palette, overlay, replay);
       drawnView = { ...view };
       drawnKey = key;
     }
@@ -113,8 +131,27 @@
 
   $effect(() => {
     // Redraw whenever any of these change.
-    void [mode, range.start, range.end, view.x, view.y, view.z, size.width, size.height];
+    void [mode, range.start, range.end, view.x, view.y, view.z, size.width, size.height, replay?.time];
     request();
+  });
+
+  // During a replay the map keeps you in view: once the marker nears an edge, it recentres.
+  $effect(() => {
+    // Runs when the replay moves on, not when you drag the map yourself.
+    if (mode !== 'replay' || !replay) return;
+    const at = positionAt(replay.track, replay.time);
+    untrack(() => {
+      if (!at || !size.width) return;
+      // Inside a hidden home, follow the circle rather than the hidden position.
+      const zone = overlay.zones.find((z) => (at.x - z.x) ** 2 + (at.y - z.y) ** 2 < z.r * z.r);
+      const here = zone ?? at;
+      const s = scaleOf(view.z);
+      const sx = (here.x - view.x) * s + size.width / 2;
+      const sy = (here.y - view.y) * s + size.height / 2;
+      const mx = size.width * 0.18;
+      const my = size.height * 0.18;
+      if (sx < mx || sy < my || sx > size.width - mx || sy > size.height - my) moveTo({ ...view, x: here.x, y: here.y }, false);
+    });
   });
 
   function moveTo(next: View, live = true) {
@@ -129,30 +166,16 @@
     }
   }
 
-  // ---- Fitting the view to your data ----------------------------------------------------
-  function boundsIn(r: Range): Bounds | null {
-    let south = 90, north = -90, west = 180, east = -180;
-    const take = (lat: number, lon: number) => {
-      if (lat < south) south = lat;
-      if (lat > north) north = lat;
-      if (lon < west) west = lon;
-      if (lon > east) east = lon;
-    };
-    for (const v of data.visits) if (overlaps(v, r)) take(v.lat, v.lon);
-    if (south > north) {
-      // No stays in range: fall back to positions (latitudes from world y).
-      const [a, b] = pointSpan(data, r);
-      for (let i = a; i < b; i++) {
-        const lon = data.px[i] * 360 - 180;
-        const lat = (Math.atan(Math.sinh(Math.PI * (1 - 2 * data.py[i]))) * 180) / Math.PI;
-        take(lat, lon);
-      }
-    }
-    return south > north ? null : { south, west, north, east };
+  /** The poster of the selected time, drawn with the page's current colours. */
+  export async function poster(zones: Zone[], labels: Label[], text: PosterText): Promise<Blob> {
+    const css = getComputedStyle(box);
+    const colours = { ...readPalette(), paper: css.getPropertyValue('--color-paper').trim(), muted: css.getPropertyValue('--color-muted').trim() };
+    return renderPoster({ base, data, range, mode, colours, zones, labels, text });
   }
 
+  // ---- Fitting the view to your data ----------------------------------------------------
   export function fit() {
-    const b = boundsIn(range);
+    const b = boundsOf(data, range);
     if (b && size.width) moveTo(fitBounds(b, size, 64, 13), false);
   }
 
@@ -309,7 +332,9 @@
     </button>
   </div>
 
-  <div class="card scale">
+  {@render children?.()}
+
+  <div class="card scale" class:hidden={mode === 'replay'}>
     {#if scale}
       <div class="bar" style:width="{scale.px}px"><span></span><span></span></div>
       <div class="num ticks" style:width="{scale.px + 24}px"><span>0</span><span>{scale.half}</span><span>{scale.full}</span></div>
@@ -317,7 +342,7 @@
     <span class="muted">{baseFailed ? 'The world map didn’t load; your data is still drawn' : 'Natural Earth basemap, drawn on your device'}</span>
   </div>
 
-  <div class="card legend">
+  <div class="card legend" class:hidden={mode === 'replay'}>
     {#if mode === 'contours'}
       <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
         <circle class="ring" cx="15" cy="15" r="13" /><circle class="ring" cx="15" cy="15" r="8.5" /><circle class="core" cx="15" cy="15" r="4" />
@@ -326,8 +351,10 @@
       <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
         <rect class="dot" x="6" y="9" width="3" height="3" /><rect class="dot" x="14" y="13" width="3" height="3" /><rect class="dot" x="20" y="7" width="3" height="3" /><rect class="dot" x="11" y="20" width="3" height="3" />
       </svg>
-    {:else}
+    {:else if mode === 'journeys'}
       <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path class="arc" d="M4 24 Q 10 4 26 10" /></svg>
+    {:else}
+      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path class="trail" d="M3 25 C 8 18, 12 22, 18 12" /><circle class="here" cx="21" cy="9" r="4" /></svg>
     {/if}
     <span>{LEGEND[mode]}</span>
   </div>
@@ -351,11 +378,14 @@
   .bar span:last-child { border: 1px solid var(--color-ink); border-left: 0; }
   .ticks { display: flex; justify-content: space-between; }
   .muted { color: var(--color-muted); }
+  .card.hidden { display: none; }
   .legend { right: var(--space-md); display: flex; align-items: center; gap: var(--space-sm); max-width: 220px; }
   .legend svg { flex: none; }
   .ring { fill: none; stroke: var(--color-contour); stroke-width: 1; }
   .core { fill: none; stroke: var(--color-accent); stroke-width: 2; }
   .dot { fill: var(--color-accent); }
+  .trail { fill: none; stroke: var(--color-accent); stroke-width: 3; stroke-linecap: round; }
+  .here { fill: var(--color-accent); stroke: var(--color-ink); stroke-width: 1.5; }
   .arc { fill: none; stroke: var(--color-accent); stroke-width: 2; stroke-dasharray: 5 4; stroke-linecap: round; }
 
   @media (max-width: 40rem) {

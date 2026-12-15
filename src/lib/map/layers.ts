@@ -1,6 +1,7 @@
 import { contourDensity } from 'd3-contour';
 import type { MultiPolygon } from 'geojson';
-import { overlaps, pointSpan, type AtlasData, type Range } from '../atlas';
+import { lowerBound, overlaps, pointSpan, type AtlasData, type Range } from '../atlas';
+import { MAX_GAP_MS, positionAt, type Track } from '../replay';
 import type { Basemap } from './basemap';
 import { latOf, lonOf, scaleOf, worldX, worldY, type Size, type View } from './mercator';
 
@@ -16,7 +17,12 @@ export interface Palette {
   accentRgb: [number, number, number];
 }
 
-export type MapMode = 'contours' | 'points' | 'journeys';
+export type MapMode = 'contours' | 'points' | 'journeys' | 'replay';
+
+export interface ReplayState {
+  track: Track;
+  time: number;
+}
 
 /** A circle that hides home: nothing inside it is drawn. World coordinates. */
 export interface Zone {
@@ -100,11 +106,13 @@ function drawGraticule(ctx: CanvasRenderingContext2D, { view, size }: Frame, p: 
 
 // ---- Your data --------------------------------------------------------------------------
 
-export function drawData(ctx: CanvasRenderingContext2D, mode: MapMode, d: AtlasData, r: Range, f: Frame, p: Palette, o: Overlay) {
+export function drawData(ctx: CanvasRenderingContext2D, mode: MapMode, d: AtlasData, r: Range, f: Frame, p: Palette, o: Overlay, replay?: ReplayState | null) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
   ctx.setTransform(f.dpr, 0, 0, f.dpr, 0, 0);
-  if (mode === 'points') drawPoints(ctx, d, r, f, p, o);
+  if (mode === 'replay') {
+    if (replay) drawReplay(ctx, d, r, f, p, o, replay);
+  } else if (mode === 'points') drawPoints(ctx, d, r, f, p, o);
   else if (mode === 'journeys') drawJourneys(ctx, d, r, f, p, o);
   else drawContours(ctx, d, r, f, p, o);
   drawZones(ctx, f, p, o);
@@ -289,6 +297,74 @@ function drawJourneys(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, { v
     }
   }
   ctx.fill();
+}
+
+// ---- Replay ----------------------------------------------------------------------------------
+
+const TRAIL_MS = 3 * 86_400_000;
+
+/** Every journey faint for context, the last three days as a fading line, and where you are now. */
+function drawReplay(ctx: CanvasRenderingContext2D, d: AtlasData, r: Range, f: Frame, p: Palette, o: Overlay, rp: ReplayState) {
+  const { view, size } = f;
+  const s = scaleOf(view.z);
+  const cx = size.width / 2 - view.x * s;
+  const cy = size.height / 2 - view.y * s;
+
+  ctx.strokeStyle = p.ink;
+  ctx.globalAlpha = 0.14;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let i = 0; i < d.trips.length; i++) {
+    if (!overlaps(d.trips[i], r)) continue;
+    if (o.zones.length && (zoneAt(o, d.ax[i], d.ay[i]) || zoneAt(o, d.bx[i], d.by[i]))) continue;
+    ctx.moveTo(d.ax[i] * s + cx, d.ay[i] * s + cy);
+    ctx.lineTo(d.bx[i] * s + cx, d.by[i] * s + cy);
+  }
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  const { track, time } = rp;
+  const from = lowerBound(track.t, Math.max(r.start, time - TRAIL_MS));
+  const to = lowerBound(track.t, time);
+  const here = positionAt(track, time);
+  ctx.strokeStyle = p.accent;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3;
+  // Older parts of the trail are fainter: drawn in eight bands by age.
+  const BANDS = 8;
+  for (let band = 0; band < BANDS; band++) {
+    const t0 = time - TRAIL_MS * (1 - band / BANDS);
+    const t1 = time - TRAIL_MS * (1 - (band + 1) / BANDS);
+    ctx.globalAlpha = 0.15 + (0.85 * (band + 1)) / BANDS;
+    ctx.beginPath();
+    let pen = false;
+    for (let i = Math.max(from, 1); i <= to; i++) {
+      const ta = track.t[i - 1];
+      if (ta < t0 || ta >= t1) continue;
+      const end = i === to && here ? here : { x: track.x[i], y: track.y[i] };
+      const ok = track.t[i] - ta <= MAX_GAP_MS && !(o.zones.length && (zoneAt(o, track.x[i - 1], track.y[i - 1]) || zoneAt(o, end.x, end.y)));
+      if (!ok) {
+        pen = false;
+        continue;
+      }
+      if (!pen) ctx.moveTo(track.x[i - 1] * s + cx, track.y[i - 1] * s + cy);
+      ctx.lineTo(end.x * s + cx, end.y * s + cy);
+      pen = true;
+    }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  if (here && !(o.zones.length && zoneAt(o, here.x, here.y))) {
+    ctx.beginPath();
+    ctx.arc(here.x * s + cx, here.y * s + cy, 7, 0, Math.PI * 2);
+    ctx.fillStyle = p.accent;
+    ctx.fill();
+    ctx.strokeStyle = p.ink;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
 }
 
 // ---- Home, hidden, and place names ----------------------------------------------------

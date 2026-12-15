@@ -1,5 +1,5 @@
 import type { LocationHistory, Trip, Visit } from './types';
-import { worldX, worldY } from './map/mercator';
+import { latOf, lonOf, worldX, worldY, type Bounds } from './map/mercator';
 
 /*
  * The loaded history, made ready for drawing: every position projected once
@@ -146,4 +146,21 @@ export function countIn(d: AtlasData, r: Range) {
   }
   for (let i = a; i < b; i++) days.add(Math.floor(d.t[i] / DAY));
   return { points: b - a, stays, journeys, metres, days: days.size };
+}
+
+/** The area the stays in a range cover, or the positions when there are no stays. */
+export function boundsOf(d: AtlasData, r: Range): Bounds | null {
+  let south = 90, north = -90, west = 180, east = -180;
+  const take = (lat: number, lon: number) => {
+    if (lat < south) south = lat;
+    if (lat > north) north = lat;
+    if (lon < west) west = lon;
+    if (lon > east) east = lon;
+  };
+  for (const v of d.visits) if (overlaps(v, r)) take(v.lat, v.lon);
+  if (south > north) {
+    const [a, b] = pointSpan(d, r);
+    for (let i = a; i < b; i++) take(latOf(d.py[i]), lonOf(d.px[i]));
+  }
+  return south > north ? null : { south, west, north, east };
 }

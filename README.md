@@ -4,7 +4,9 @@ Drop in your Google location history and see every place you went on one map.
 
 Pan and zoom a survey-style map of your stays (contours), raw positions (points) or trips (journeys), narrow it to any stretch of time, and see the countries, towns, nights away, farthest place and longest journey for that time.
 
-Your home is hidden until you choose to show it: nothing is drawn inside a circle around it, and the circle is shifted at random so its centre doesn't give the address away.
+Replay plays your movements back over time, with a line for the last three days and a note of what you were doing ("Driving near Coimbra"). For the selected time you can download a poster (PNG) to share, every position as CSV, or your stays and journeys as GeoJSON.
+
+Your home is hidden until you choose to show it, and always on the poster: nothing is drawn inside a circle around it, and the circle is shifted at random so its centre doesn't give the address away.
 
 Your file is read in your browser and never uploaded. The site has no server, account, cookies or analytics, and its Content-Security-Policy (`connect-src 'none'`) stops the page from sending anything anywhere.
 
